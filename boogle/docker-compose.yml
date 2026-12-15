@@ -3,7 +3,10 @@ version: '3.8'
 services:
   # 1. 데이터베이스 (PostgreSQL) - 모든 팀원 공통
   db:
-    image: postgres:16
+    # 공식 postgres:16 + pg_bigm(2글자 조각 검색 인덱스)
+    build:
+      context: .
+      dockerfile: Dockerfile-pg
     container_name: boogle-postgres
     restart: always
     ports:
