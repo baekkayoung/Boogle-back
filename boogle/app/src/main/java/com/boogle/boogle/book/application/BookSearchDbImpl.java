@@ -63,8 +63,9 @@ public class BookSearchDbImpl implements BookSearchService {
                 .build());
 
         // 최종적으로 바구니(BookSearchListResponse)에 담아서 반환
+        // totalCount가 0이면 프론트가 결과 없음 화면을 띄우므로 실제 전체 건수를 넣는다
         // DB 검색은 오타 교정 기능이 없으므로 correctedKeyword는 null을 전달
-        return new BookSearchListResponse(mappedPage, 0, null,null,null);
+        return new BookSearchListResponse(mappedPage, totalHits, keyword, null, null);
     }
 
     @Override
