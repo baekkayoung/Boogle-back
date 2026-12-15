@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,7 +19,15 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
+/**
+ * 테스트가 아니라 더미 데이터를 만드는 실행 코드다.
+ * 알라딘 API를 호출하고 DB에 책을 저장하므로, 평소 테스트(./gradlew test)에서는 실행하지 않는다.
+ * 데이터를 만들 때만 환경 변수를 켜고 직접 실행한다.
+ * (환경 변수는 Gradle이 변경으로 보지 않아 --rerun이 없으면 이전 결과를 재사용할 수 있다)
+ *   SEED_DATA_COLLECT=true ./gradlew :app:test --rerun --tests "*SeedDataCollectorTest"
+ */
 @SpringBootTest
+@EnabledIfEnvironmentVariable(named = "SEED_DATA_COLLECT", matches = "true")
 public class SeedDataCollectorTest {
 
     @Autowired
