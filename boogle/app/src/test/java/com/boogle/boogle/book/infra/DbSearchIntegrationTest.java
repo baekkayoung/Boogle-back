@@ -1,0 +1,169 @@
+package com.boogle.boogle.book.infra;
+
+import com.boogle.boogle.TestcontainersConfiguration;
+import com.boogle.boogle.book.api.dto.BookSearchRequest;
+import com.boogle.boogle.book.domain.Book;
+import com.boogle.boogle.book.domain.Category;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * DB 검색을 실제 PostgreSQL(+pg_bigm)에서 확인한다.
+ * 테이블은 Hibernate가 만들고, 그 뒤에 db/search/*.sql(확장, 인덱스)이 적용된다.
+ */
+@SpringBootTest(properties = {
+        "search.es.enabled=false",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "spring.jpa.defer-datasource-initialization=true",
+        "spring.sql.init.mode=always",
+        "spring.sql.init.data-locations=file:../db/search/*.sql",
+        "spring.jpa.properties.hibernate.session_factory.statement_inspector="
+                + "com.boogle.boogle.book.infra.DbSearchIntegrationTest$SqlCapture"
+})
+@Import(TestcontainersConfiguration.class)
+class DbSearchIntegrationTest {
+
+    @Autowired
+    private BookRepository bookRepository;
+
+    @Autowired
+    private CategoryRepository categoryRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void setUp() {
+        Category category = categoryRepository.save(
+                Category.createCategory(1, "국내도서>여행>국내여행>제주"));
+        bookRepository.save(book(category, "제주 걷기 좋은 길", "김작가", "길출판",
+                "올레길을 따라 걷는 여행 안내서"));
+        bookRepository.save(book(category, "자바의 정석", "남궁성", "도우출판",
+                "객체지향 프로그래밍 입문"));
+        SqlCapture.clear();
+    }
+
+    @AfterEach
+    void tearDown() {
+        bookRepository.deleteAll();
+        categoryRepository.deleteAll();
+    }
+
+    @Test
+    @DisplayName("검색 조건을 고르지 않으면 설명에만 검색어가 있는 책도 찾는다")
+    void search_includes_description_by_default() {
+        List<Book> result = search("여행", null);
+
+        assertThat(result).extracting(Book::getTitle).containsExactly("제주 걷기 좋은 길");
+    }
+
+    @Test
+    @DisplayName("제목만 고르면 설명에만 검색어가 있는 책은 찾지 않는다")
+    void search_title_only_excludes_description() {
+        List<Book> result = search("여행", List.of("title"));
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    @DisplayName("앱이 보내는 검색 쿼리가 네 컬럼의 2글자 인덱스를 모두 쓴다")
+    void search_query_uses_bigm_indexes() {
+        // 두 권 모두 출판사에 "출판"이 있고 한 페이지에 1권만 가져오므로, 전체 건수 쿼리가 실제로 나간다
+        search("출판", null, 1);
+        String countSql = SqlCapture.find("select count(");
+
+        String plan = explainWithoutSeqScan(countSql, "%출판%");
+
+        assertThat(plan).contains(
+                "idx_books_title_bigm",
+                "idx_books_author_bigm",
+                "idx_books_publisher_bigm",
+                "idx_books_description_bigm");
+    }
+
+    private List<Book> search(String keyword, List<String> conditions) {
+        return search(keyword, conditions, 15);
+    }
+
+    private List<Book> search(String keyword, List<String> conditions, int size) {
+        BookSearchRequest request = new BookSearchRequest(
+                keyword, null, null, conditions, null, null, null, 0, size, null);
+        return bookRepository.searchBooks(request, PageRequest.of(0, size)).getContent();
+    }
+
+    // 데이터가 적으면 PostgreSQL이 표 전체 읽기를 고르므로, 그것을 끈 상태에서 인덱스를 쓸 수 있는 쿼리인지 본다
+    private String explainWithoutSeqScan(String sql, String likeValue) {
+        return jdbcTemplate.execute((ConnectionCallback<String>) con -> {
+            try (Statement off = con.createStatement()) {
+                off.execute("set enable_seqscan = off");
+            }
+            try (PreparedStatement ps = con.prepareStatement("explain " + sql)) {
+                for (int i = 1; i <= ps.getParameterMetaData().getParameterCount(); i++) {
+                    ps.setString(i, likeValue);
+                }
+                StringBuilder plan = new StringBuilder();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        plan.append(rs.getString(1)).append('\n');
+                    }
+                }
+                return plan.toString();
+            } finally {
+                try (Statement on = con.createStatement()) {
+                    on.execute("reset enable_seqscan");
+                }
+            }
+        });
+    }
+
+    private Book book(Category category, String title, String author, String publisher, String description) {
+        return new Book(category, title, "979" + Math.abs(title.hashCode()), author, publisher,
+                "2026-01-01", description, 20000, "DOMESTIC", null, null, null);
+    }
+
+    /** Hibernate가 실제로 보내는 SQL을 모은다. */
+    public static class SqlCapture implements StatementInspector {
+
+        private static final List<String> SQLS = new ArrayList<>();
+
+        @Override
+        public String inspect(String sql) {
+            synchronized (SQLS) {
+                SQLS.add(sql);
+            }
+            return sql;
+        }
+
+        static void clear() {
+            synchronized (SQLS) {
+                SQLS.clear();
+            }
+        }
+
+        static String find(String prefix) {
+            synchronized (SQLS) {
+                return SQLS.stream()
+                        .filter(sql -> sql.toLowerCase().startsWith(prefix))
+                        .reduce((first, second) -> second)
+                        .orElseThrow(() -> new AssertionError("SQL을 찾지 못함: " + prefix + " / " + SQLS));
+            }
+        }
+    }
+}
