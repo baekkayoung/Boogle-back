@@ -62,8 +62,9 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
         return PageableExecutionUtils.getPage(content, pageable, countQuery::fetchOne);
     }
 
-    // 1. 키워드 조건 (제목, 저자, 출판사)
-    // -> I/O를 유발하는 설명(TEXT타입) 삭제
+    // 1. 키워드 조건
+    // - 체크박스를 고르지 않으면 Elasticsearch와 같이 제목·저자·출판사·설명을 검색한다
+    // - lower(컬럼) like 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
     private BooleanExpression keywordCondition(String keyword, List<String> conditions) {
 
         if (!StringUtils.hasText(keyword)) return null;
@@ -72,7 +73,8 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
         if (conditions == null || conditions.isEmpty()) {
             return book.title.containsIgnoreCase(kw)
                     .or(book.author.containsIgnoreCase(kw))
-                    .or(book.publisher.containsIgnoreCase(kw));
+                    .or(book.publisher.containsIgnoreCase(kw))
+                    .or(book.description.containsIgnoreCase(kw));
         }
 
         BooleanExpression result = null;

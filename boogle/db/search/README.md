@@ -6,6 +6,7 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | 파일 | 내용 |
 |---|---|
 | `00-extensions.sql` | 확장 `pg_bigm`(2글자 조각 인덱스), `fuzzystrmatch`(글자 차이 계산) |
+| `01-book-indexes.sql` | 제목·저자·출판사·설명에 2글자 인덱스 (`lower(컬럼)`, 앱 쿼리 모양과 같음) |
 
 ## 왜 pg_bigm인가
 양방향 LIKE(`'%자바%'`)는 일반 인덱스(B-Tree)를 쓰지 못해 테이블 전체를 읽습니다.
@@ -33,6 +34,9 @@ done
 
 - 이미지의 PostgreSQL 버전은 `postgres:16`과 같습니다. 빌드 단계와 실행 단계를 나눠, 빌드용 패키지를 설치할 때 PostgreSQL이 함께 올라가지 않게 했습니다.
 - 기존 데이터 볼륨(`pgdata`)은 그대로 씁니다. PostgreSQL 16끼리라 데이터 형식이 같습니다.
+
+## 운영 DB에 인덱스를 만들 때
+`CREATE INDEX`는 만드는 동안 `books` 테이블 쓰기를 막습니다. 데이터가 있는 운영 DB에서는 `01-book-indexes.sql`의 각 문장을 `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...`로 바꿔 하나씩 실행합니다(트랜잭션 밖에서만 가능).
 
 ## AWS RDS
 pg_bigm은 RDS에 이미 들어 있어 빌드할 필요가 없습니다. `rds_superuser` 권한이 있는 계정으로 같은 SQL 파일을 실행합니다.
