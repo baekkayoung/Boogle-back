@@ -37,7 +37,8 @@
       },
       "synonym_graph_filter": {
         "type": "synonym_graph",
-        "synonyms_path": "synonyms.txt"
+        "synonyms_set": "boogle-synonyms",
+        "updateable": true
       },
       "spell_stop_filter": {
         "type": "nori_part_of_speech",

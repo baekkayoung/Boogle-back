@@ -117,6 +117,8 @@
 ## 다시 측정하는 방법
 Windows Git Bash 기준입니다. 설정은 [scripts/env.sh](scripts/env.sh)에 있습니다.
 
+측정은 커밋 `2e8e675` 기준입니다. 이후 동의어가 파일에서 Elasticsearch 동의어 세트로 바뀌어, 같은 조건으로 다시 재려면 먼저 `git checkout 2e8e675`로 되돌린 뒤 실행하세요.
+
 ```bash
 # 저장소 최상위에서 실행
 B=docs/search-benchmark

@@ -43,6 +43,8 @@ class SecurityConfig (
                 auth
                     .requestMatchers("/admin/login").permitAll()
                     .requestMatchers("/admin/**").hasRole("ADMIN")
+                    // 동의어 변경은 검색 결과를 바꾸므로 관리자만
+                    .requestMatchers("/api/admin/search/synonyms", "/api/admin/search/synonyms/**").hasRole("ADMIN")
                     .anyRequest().permitAll()
             }
             .addFilterBefore(
