@@ -57,6 +57,10 @@ class DbSearchIntegrationTest {
                 "올레길을 따라 걷는 여행 안내서"));
         bookRepository.save(book(category, "자바의 정석", "남궁성", "도우출판",
                 "객체지향 프로그래밍 입문"));
+        bookRepository.save(book(category, "소년이 온다", "한강", "창비",
+                "1980년 5월 광주를 그린 장편소설"));
+        bookRepository.save(book(category, "해리 포터와 마법사의 돌", "J.K. 롤링", "문학수첩",
+                "마법 학교 이야기"));
         SqlCapture.clear();
     }
 
@@ -80,6 +84,49 @@ class DbSearchIntegrationTest {
         List<Book> result = search("여행", List.of("title"));
 
         assertThat(result).isEmpty();
+    }
+
+    @Test
+    @DisplayName("여러 단어는 각 단어가 어느 컬럼에든 있으면 찾는다 (저자 + 제목)")
+    void search_words_across_columns() {
+        assertThat(search("한강 소년이 온다", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("온다 한강", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+    }
+
+    @Test
+    @DisplayName("여러 단어가 떨어져 있어도 모두 있으면 찾고, 하나라도 없으면 찾지 않는다")
+    void search_words_all_required() {
+        assertThat(search("해리 포터 돌", null)).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(search("해리 포터 반지", null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("앞뒤 공백과 여러 칸 공백은 무시한다")
+    void search_words_ignores_extra_spaces() {
+        assertThat(search("  한강    소년이  ", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+    }
+
+    @Test
+    @DisplayName("제목만 고르면 모든 단어가 제목에 있어야 한다")
+    void search_words_title_only() {
+        assertThat(search("소년이 온다", List.of("title"))).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("한강 소년이", List.of("title"))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("여러 단어 검색 쿼리도 네 컬럼의 2글자 인덱스를 쓴다")
+    void search_words_query_uses_bigm_indexes() {
+        // 전체 건수 쿼리는 결과가 한 페이지보다 많아야 나간다.
+        // 길출판·도우출판 두 권에 모두 있는 "출판"을 두 번 넣어, 단어 2개(like 8개)짜리 쿼리를 만든다
+        search("출판 출판", null, 1);
+        String countSql = SqlCapture.find("select count(");
+
+        assertThat(countSql.split("like", -1)).hasSize(9);
+        assertThat(explainWithoutSeqScan(countSql, "%출판%")).contains(
+                "idx_books_title_bigm",
+                "idx_books_author_bigm",
+                "idx_books_publisher_bigm",
+                "idx_books_description_bigm");
     }
 
     @Test

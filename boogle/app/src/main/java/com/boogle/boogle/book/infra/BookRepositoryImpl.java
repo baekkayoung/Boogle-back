@@ -4,6 +4,7 @@ import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.ProductType;
 import com.querydsl.core.types.dsl.BooleanExpression;
+import com.querydsl.core.types.dsl.StringPath;
 import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import lombok.RequiredArgsConstructor;
@@ -13,6 +14,7 @@ import org.springframework.data.support.PageableExecutionUtils;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import com.querydsl.core.types.OrderSpecifier;
@@ -64,31 +66,36 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
 
     // 1. 키워드 조건
     // - 체크박스를 고르지 않으면 Elasticsearch와 같이 제목·저자·출판사·설명을 검색한다
+    // - 검색어를 띄어쓰기로 나눠, 각 단어가 검색 대상 컬럼 중 어디에든 있으면 일치한다
+    //   예) "한강 소년이 온다" → 한강(저자) + 소년이·온다(제목)
     // - lower(컬럼) like 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
     private BooleanExpression keywordCondition(String keyword, List<String> conditions) {
 
         if (!StringUtils.hasText(keyword)) return null;
-        String kw = keyword.trim();
-        // 체크박스 없을 때 기본 검색
-        if (conditions == null || conditions.isEmpty()) {
-            return book.title.containsIgnoreCase(kw)
-                    .or(book.author.containsIgnoreCase(kw))
-                    .or(book.publisher.containsIgnoreCase(kw))
-                    .or(book.description.containsIgnoreCase(kw));
-        }
+        List<StringPath> fields = searchFields(conditions);
 
         BooleanExpression result = null;
-        for (String cond : conditions) {
-            BooleanExpression exp = null;
-            if ("title".equals(cond)) exp = book.title.containsIgnoreCase(kw);
-            else if ("author".equals(cond)) exp = book.author.containsIgnoreCase(kw);
-            else if ("publisher".equals(cond)) exp = book.publisher.containsIgnoreCase(kw);
-
-            if (exp != null) {
-                result = (result == null) ? exp : result.or(exp);
+        for (String word : keyword.trim().split("\\s+")) {
+            BooleanExpression wordMatch = null;
+            for (StringPath field : fields) {
+                BooleanExpression exp = field.containsIgnoreCase(word);
+                wordMatch = (wordMatch == null) ? exp : wordMatch.or(exp);
             }
+            result = (result == null) ? wordMatch : result.and(wordMatch);
         }
-        return result != null ? result : book.title.containsIgnoreCase(kw);
+        return result;
+    }
+
+    // 검색 대상 컬럼: 체크박스가 없으면 전체, 있으면 고른 것만 (알 수 없는 값만 왔으면 제목)
+    private List<StringPath> searchFields(List<String> conditions) {
+        if (conditions == null || conditions.isEmpty()) {
+            return List.of(book.title, book.author, book.publisher, book.description);
+        }
+        List<StringPath> fields = new ArrayList<>();
+        if (conditions.contains("title")) fields.add(book.title);
+        if (conditions.contains("author")) fields.add(book.author);
+        if (conditions.contains("publisher")) fields.add(book.publisher);
+        return fields.isEmpty() ? List.of(book.title) : fields;
     }
 
     // 2. 가격 필터 (예: "10000-30000" 또는 "~10000")
