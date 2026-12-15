@@ -1,0 +1,18 @@
+# PostgreSQL 16 + pg_bigm (2글자 조각 검색 인덱스)
+# 공식 postgres 이미지에는 pg_bigm이 없어 소스로 빌드한다.
+# pg_bigm 버전은 AWS RDS for PostgreSQL이 지원하는 1.2-20250903에 맞춘다.
+
+# 1) 빌드 단계: 헤더 패키지를 설치하면 apt가 PostgreSQL까지 올릴 수 있어서, 빌드는 따로 한다
+FROM postgres:16 AS build
+ARG PG_BIGM_VERSION=1.2-20250903
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl build-essential libicu-dev "postgresql-server-dev-${PG_MAJOR}"; \
+    curl -fsSL "https://github.com/pgbigm/pg_bigm/archive/refs/tags/v${PG_BIGM_VERSION}.tar.gz" | tar -xz -C /tmp; \
+    make -C "/tmp/pg_bigm-${PG_BIGM_VERSION}" USE_PGXS=1; \
+    make -C "/tmp/pg_bigm-${PG_BIGM_VERSION}" USE_PGXS=1 install DESTDIR=/out
+
+# 2) 실행 단계: 원래 PostgreSQL은 그대로 두고 pg_bigm 파일만 복사한다
+FROM postgres:16
+COPY --from=build /out/usr/lib/postgresql/ /usr/lib/postgresql/
+COPY --from=build /out/usr/share/postgresql/ /usr/share/postgresql/
