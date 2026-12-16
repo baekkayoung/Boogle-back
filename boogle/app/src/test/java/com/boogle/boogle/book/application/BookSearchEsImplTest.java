@@ -4,6 +4,9 @@ import com.boogle.boogle.book.api.dto.BookSearchListResponse;
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.document.BookDocument;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import co.elastic.clients.elasticsearch._types.query_dsl.MultiMatchQuery;
+import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
+import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -126,6 +129,47 @@ class BookSearchEsImplTest {
     }
 
     @Test
+    @DisplayName("조건을 고르지 않으면 단어가 네 필드에 나뉘어 있어도 찾는 조건이 들어간다")
+    void search_query_matches_words_across_all_fields() {
+        boost.setCrossFields(1.5F);
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("한강 소년이 온다", "accuracy", 0));
+
+        assertThat(crossFieldsQuery(capturedQuery())).satisfies(mm -> {
+            assertThat(mm.fields()).containsExactly("title", "author", "publisher", "description");
+            assertThat(mm.operator()).isEqualTo(Operator.And);
+            assertThat(mm.boost()).isEqualTo(1.5F);
+        });
+    }
+
+    @Test
+    @DisplayName("제목만 고르면 단어 규칙도 제목에서만 찾고 설명은 빠진다")
+    void search_query_matches_words_only_in_selected_fields() {
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("소년이 온다", List.of("title")));
+
+        assertThat(crossFieldsQuery(capturedQuery()).fields()).containsExactly("title");
+    }
+
+    @Test
+    @DisplayName("출판사는 완전 일치가 아니어도 단어가 모두 있으면 찾는다")
+    void search_query_matches_publisher_words() {
+        boost.setPublisherMatch(9.0F);
+        stubSearch(searchHits(1, 1.0F, hit("한빛미디어 도서", 1.0F)));
+
+        bookSearchService.search(request("한빛 미디어", "accuracy", 0));
+
+        assertThat(capturedQuery().bool().should()).anySatisfy(q -> {
+            assertThat(q.isMatch()).isTrue();
+            assertThat(q.match().field()).isEqualTo("publisher");
+            assertThat(q.match().operator()).isEqualTo(Operator.And);
+            assertThat(q.match().boost()).isEqualTo(9.0F);
+        });
+    }
+
+    @Test
     @DisplayName("설정한 가중치가 자동완성 쿼리에 들어간다")
     void suggestion_query_uses_configured_boost() {
         boost.getSuggest().setTitlePrefix(4.5F);
@@ -154,6 +198,18 @@ class BookSearchEsImplTest {
 
     private BookSearchRequest request(String keyword, String sort, int page) {
         return new BookSearchRequest(keyword, null, null, null, null, null, null, page, 15, sort);
+    }
+
+    private BookSearchRequest request(String keyword, List<String> searchConditions) {
+        return new BookSearchRequest(keyword, null, null, searchConditions, null, null, null, 0, 15, "accuracy");
+    }
+
+    private MultiMatchQuery crossFieldsQuery(co.elastic.clients.elasticsearch._types.query_dsl.Query query) {
+        return query.bool().should().stream()
+                .filter(q -> q.isMultiMatch() && q.multiMatch().type() == TextQueryType.CrossFields)
+                .map(q -> q.multiMatch())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("cross_fields 조건이 없습니다"));
     }
 
     @SafeVarargs
