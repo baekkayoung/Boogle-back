@@ -26,8 +26,11 @@ public class SearchBoostProperties {
     private float authorMatch;       // 저자 형태소 일치 (과분절된 외래어 이름이 제목 매칭을 방해하지 않게 낮게)
 
     private float publisherExact;    // 출판사 이름이 똑같을 때
+    private float publisherMatch;    // 출판사 이름에 검색어 단어가 모두 있을 때
 
     private float descriptionMatch;  // 설명에 검색어 단어가 모두 있을 때
+
+    private float crossFields;       // 검색어 단어가 여러 필드에 나뉘어 모두 있을 때 (찾는 범위용, 낮게)
 
     // ******** 자동완성 ******** //
     private Suggest suggest = new Suggest();

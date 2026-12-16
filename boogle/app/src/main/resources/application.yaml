@@ -43,7 +43,9 @@ search:
     author-prefix: 10      # 저자 이름 앞부분
     author-match: 2        # 저자 형태소 (외래어 이름 과분절 대비 낮게)
     publisher-exact: 10    # 출판사 이름 일치
+    publisher-match: 10    # 출판사 이름에 검색어 단어가 모두 포함
     description-match: 1   # 설명에 검색어 단어가 모두 포함
+    cross-fields: 1        # 검색어 단어가 여러 필드에 나뉘어 모두 포함 (찾는 범위용, 낮게)
     suggest:               # 자동완성
       title-chosung: 5
       title-prefix: 3
