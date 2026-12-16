@@ -170,6 +170,14 @@ public class BookSearchEsImpl implements BookSearchService {
                                 .value(keyword)
                                 .boost(boost.getPublisherExact())
                         ));
+
+                        // 출판사 이름에 검색어 단어가 모두 있을 때 ("한빛 미디어" → 한빛미디어)
+                        b.should(s -> s.match(m -> m
+                                .field("publisher")
+                                .query(keyword)
+                                .operator(Operator.And)
+                                .boost(boost.getPublisherMatch())
+                        ));
                     }
 
 
@@ -210,6 +218,26 @@ public class BookSearchEsImpl implements BookSearchService {
                                 .query(keyword)
                                 .boost(boost.getDescriptionMatch())
                                 .minimumShouldMatch("100%") // 단어 누락은 허용하지 않음
+                        ));
+                    }
+                    // 여러 컬럼에 나뉜 검색어 ("한강 소년이 온다" → 한강(저자) + 소년이·온다(제목))
+                    // - 각 단어가 검색 대상 필드 중 어디에든 있으면 찾는다 (DB 검색과 같은 규칙)
+                    // - 찾는 범위를 넓히는 조건이라 점수는 낮게 두고, 순위는 위의 필드별 조건이 정한다
+                    // - cross_fields는 필드들이 같은 분석기를 써야 한다 (네 필드 모두 korean_nori)
+                    List<String> crossFields = new ArrayList<>();
+                    if (searchTitle) crossFields.add("title");
+                    if (searchAuthor) crossFields.add("author");
+                    if (searchPublisher) crossFields.add("publisher");
+                    if (request.searchConditions() == null || request.searchConditions().isEmpty()) {
+                        crossFields.add("description");
+                    }
+                    if (!crossFields.isEmpty()) {
+                        b.should(s -> s.multiMatch(mm -> mm
+                                .query(keyword)
+                                .fields(crossFields)
+                                .type(TextQueryType.CrossFields)
+                                .operator(Operator.And)
+                                .boost(boost.getCrossFields())
                         ));
                     }
                     b.minimumShouldMatch("1");
