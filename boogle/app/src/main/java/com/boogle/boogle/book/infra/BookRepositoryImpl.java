@@ -5,6 +5,7 @@ import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.ProductType;
 import com.querydsl.core.types.dsl.BooleanExpression;
+import com.querydsl.core.types.dsl.Expressions;
 import com.querydsl.core.types.dsl.StringPath;
 import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
@@ -17,6 +18,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import com.querydsl.core.types.OrderSpecifier;
@@ -29,6 +31,9 @@ import static com.boogle.boogle.book.domain.QCategory.category;
 public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 구현체
 
     private final JPAQueryFactory  queryFactory;
+
+    // like 이스케이프 문자. QueryDSL containsIgnoreCase와 같은 문자를 쓴다
+    private static final char LIKE_ESCAPE = '!';
 
     @Override
     public Page<Book> searchBooks(BookSearchRequest request, Pageable pageable) {
@@ -70,7 +75,8 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // - 체크박스를 고르지 않으면 Elasticsearch와 같이 제목·저자·출판사·설명을 검색한다
     // - 검색어를 띄어쓰기로 나눠, 각 단어가 검색 대상 컬럼 중 어디에든 있으면 일치한다
     //   예) "한강 소년이 온다" → 한강(저자) + 소년이·온다(제목)
-    // - lower(컬럼) like 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
+    // - 제목·저자·출판사는 띄어쓰기를 무시하고 비교한다 ("해리포터" → "해리 포터와 마법사의 돌")
+    // - 비교 식 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
     // - 검색어가 ISBN이면 ISBN으로만 찾는다 (standard_id 유니크 인덱스 사용)
     private BooleanExpression keywordCondition(String keyword, List<String> conditions) {
 
@@ -84,12 +90,29 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
         for (String word : keyword.trim().split("\\s+")) {
             BooleanExpression wordMatch = null;
             for (StringPath field : fields) {
-                BooleanExpression exp = field.containsIgnoreCase(word);
+                BooleanExpression exp = contains(field, word);
                 wordMatch = (wordMatch == null) ? exp : wordMatch.or(exp);
             }
             result = (result == null) ? wordMatch : result.and(wordMatch);
         }
         return result;
+    }
+
+    // 컬럼에 검색어 단어가 들어 있는지 (단어에는 공백이 없다)
+    // - 제목·저자·출판사: search_compact(컬럼) like '%단어%' (소문자로 바꾸고 공백을 지운 값과 비교)
+    // - 설명: lower(description) like '%단어%' (글이 길어 공백을 지우면 엉뚱한 책이 많이 걸리므로 그대로 비교)
+    private BooleanExpression contains(StringPath field, String word) {
+        if (field == book.description) {
+            return field.containsIgnoreCase(word);
+        }
+        String pattern = "%" + escapeLike(word.toLowerCase(Locale.ROOT)) + "%";
+        return Expressions.stringTemplate("function('search_compact' as String, {0})", field)
+                .like(pattern, LIKE_ESCAPE);
+    }
+
+    // like 특수문자(%, _)와 이스케이프 문자를 글자 그대로 찾도록 바꾼다
+    private static String escapeLike(String value) {
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     // 검색 대상 컬럼: 체크박스가 없으면 전체, 있으면 고른 것만 (알 수 없는 값만 왔으면 제목)
