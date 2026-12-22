@@ -2,6 +2,8 @@ package com.boogle.boogle.book.infra;
 
 import com.boogle.boogle.TestcontainersConfiguration;
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
+import com.boogle.boogle.book.api.dto.SuggestionResponse;
+import com.boogle.boogle.book.application.BookSearchService;
 import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.Category;
 import com.boogle.boogle.book.application.SynonymDbImpl;
@@ -21,10 +23,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * DB 검색을 실제 PostgreSQL(+pg_bigm)에서 확인한다.
@@ -53,6 +57,9 @@ class DbSearchIntegrationTest {
 
     @Autowired
     private SynonymDbImpl synonymDb;
+
+    @Autowired
+    private BookSearchService bookSearchService;
 
     @BeforeEach
     void setUp() {
@@ -307,6 +314,77 @@ class DbSearchIntegrationTest {
         assertThat(plan).contains("idx_books_title_chosung_bigm");
     }
 
+    @Test
+    @DisplayName("자동완성: 단어마다 제목 단어의 앞부분이면 찾는다 (두 번째 단어를 끝까지 쳐도, 순서가 바뀌어도)")
+    void suggest_by_title_word_starts() {
+        for (String keyword : List.of("해리", "해리 포", "해리 포터", "해리 포터와", "포터 해리", "마법사의 돌")) {
+            assertThat(suggestTitles(keyword)).as(keyword).containsExactly("해리 포터와 마법사의 돌");
+        }
+        // 기호는 단어 구분이다 ("100% 리얼 영어" → 100 리얼 영어)
+        assertThat(suggestTitles("100% 리")).containsExactly("100% 리얼 영어");
+    }
+
+    @Test
+    @DisplayName("자동완성: 단어 중간으로는 찾지 않는다")
+    void suggest_matches_word_start_only() {
+        assertThat(suggestTitles("리 포")).isEmpty();
+        assertThat(suggestTitles("터와")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("자동완성: 초성으로만 된 검색어는 제목 초성 단어의 앞부분으로 찾는다 (띄어 써도)")
+    void suggest_by_title_chosung() {
+        assertThat(suggestTitles("ㅎㄹ ㅍㅌ")).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(suggestTitles("ㅇㄹ")).containsExactly("어린 왕자");
+        assertThat(suggestTitles("ㄹㅍ")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("자동완성: 저자는 이어진 단어의 앞부분으로 찾고, 저자에서만 찾은 책은 AUTHOR로 표시한다")
+    void suggest_by_author() {
+        assertThat(bookSearchService.getSuggestions("어니스트 헤"))
+                .containsExactly(new SuggestionResponse("노인과\u00a0바다", "어니스트 헤밍웨이", "AUTHOR"));
+        assertThat(suggestTitles("헤 어니스트")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("자동완성: 제목이 같은 책 → 제목이 검색어로 시작 → 제목에서 찾음 → 저자에서 찾음 순서이고 최대 10개다")
+    void suggest_order_and_limit() {
+        Category category = categoryRepository.findAll().get(0);
+        bookRepository.save(book(category, "모던 자바 입문", "박작가", "자바사", "설명"));
+        bookRepository.save(book(category, "여행 수첩", "자바라", "수첩사", "설명"));
+        bookRepository.save(book(category, "자바", "이작가", "기본사", "설명"));
+
+        assertThat(bookSearchService.getSuggestions("자바"))
+                .extracting(SuggestionResponse::title, SuggestionResponse::type)
+                .containsExactly(
+                        tuple("자바", "TITLE"),
+                        tuple("자바의 정석", "TITLE"),
+                        tuple("모던 자바 입문", "TITLE"),
+                        tuple("여행 수첩", "AUTHOR"));
+
+        for (int i = 1; i <= 12; i++) {
+            bookRepository.save(book(category, "테스트 책 " + i, "작가", "출판사", "설명"));
+        }
+        assertThat(bookSearchService.getSuggestions("테스트")).hasSize(10);
+    }
+
+    @Test
+    @DisplayName("자동완성은 제목·저자 단어 2글자 인덱스와 제목 초성 인덱스를 쓸 수 있는 쿼리 모양이다")
+    void suggest_uses_bigm_indexes() {
+        bookSearchService.getSuggestions("해리 포");
+        String plan = explainWithoutSeqScan(SqlCapture.find("select"), "% 해리%");
+        assertThat(plan).contains("idx_books_title_words_bigm", "idx_books_author_words_bigm");
+
+        SqlCapture.clear();
+        bookSearchService.getSuggestions("ㅎㄹ");
+        assertThat(explainWithoutSeqScan(SqlCapture.find("select"), "% ㅎㄹ%")).contains("idx_books_title_chosung_bigm");
+    }
+
+    private List<String> suggestTitles(String keyword) {
+        return bookSearchService.getSuggestions(keyword).stream().map(SuggestionResponse::title).toList();
+    }
+
     private List<Book> search(String keyword, List<String> conditions) {
         return search(keyword, conditions, 15);
     }
@@ -334,7 +412,10 @@ class DbSearchIntegrationTest {
             }
             try (PreparedStatement ps = con.prepareStatement("explain " + sql)) {
                 for (int i = 1; i <= ps.getParameterMetaData().getParameterCount(); i++) {
-                    ps.setString(i, likeValue);
+                    int type = ps.getParameterMetaData().getParameterType(i);
+                    // 문자열 자리에는 like 값을, 숫자 자리(limit 등)에는 작은 수를 넣는다
+                    if (type == Types.INTEGER || type == Types.BIGINT) ps.setInt(i, 10);
+                    else ps.setString(i, likeValue);
                 }
                 StringBuilder plan = new StringBuilder();
                 try (ResultSet rs = ps.executeQuery()) {
