@@ -8,6 +8,7 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | `00-extensions.sql` | 확장 `pg_bigm`(2글자 조각 인덱스), `fuzzystrmatch`(글자 차이 계산) |
 | `01-book-indexes.sql` | 띄어쓰기 무시 함수 `search_compact`, 제목·저자·출판사(`search_compact(컬럼)`)와 설명(`lower(description)`)에 2글자 인덱스. 앱 쿼리 모양과 같음 |
 | `02-search-synonym.sql` | 검색 동의어 규칙 테이블 `search_synonym` |
+| `03-title-chosung.sql` | 제목 초성 함수 `search_chosung`, 제목 초성 2글자 인덱스 |
 
 ## 왜 pg_bigm인가
 양방향 LIKE(`'%자바%'`)는 일반 인덱스(B-Tree)를 쓰지 못해 테이블 전체를 읽습니다.
@@ -33,6 +34,14 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 - 테이블이 비어 있으면 앱이 시작할 때 `elasticsearch/synonyms.txt`로 채웁니다. 규칙이 하나라도 있으면 그대로 둡니다.
 - DB 검색은 검색할 때마다 규칙을 읽어, 띄어쓰기로 나눈 단어가 규칙의 단어와 같으면 그 규칙의 단어들 중 하나라도 있는 책을 찾습니다.
 - ES는 분석기가 나눈 형태소마다 규칙을 적용하므로 결과가 다를 수 있습니다. 예) "자바스크립트"는 ES에서만 "자바" 규칙이 적용됩니다. 띄어쓰기가 있는 단어를 왼쪽(찾는 쪽)에 둔 규칙(`해리 포터 => harry potter`)은 DB 검색에서 쓰이지 않습니다.
+
+## 제목 초성 (search_chosung)
+초성으로만 된 검색어 단어("ㅎㄹ ㅍㅌ")는 제목 초성으로도 찾습니다. Elasticsearch `titleChosung` 필드와 같은 규칙입니다.
+
+- `search_chosung(title)`은 제목을 초성 단어로 바꿉니다. 예) "해리 포터와 마법사의 돌" → " ㅎㄹ ㅍㅌㅇ ㅁㅂㅅㅇ ㄷ"
+- 앱은 `search_chosung(title) like '% ㅎㄹ%'`로 **제목 어떤 단어의 앞부분**인지 봅니다. 단어 중간("ㅌㅇ")이나 단어를 넘어 이어지는 초성("ㄹㅍ")으로는 찾지 않습니다.
+- 띄어 쓴 제목은 붙인 초성으로 찾지 않습니다("ㅎㄹㅍㅌ"로 "해리 포터"를 못 찾음). ES도 같습니다.
+- `search_chosung` 내용을 바꾸면 이 함수로 만든 인덱스를 다시 만들어야 합니다(`REINDEX INDEX idx_books_title_chosung_bigm`).
 
 ## 로컬 (docker compose)
 공식 `postgres:16` 이미지에는 pg_bigm이 없어 `Dockerfile-pg`로 빌드합니다.
