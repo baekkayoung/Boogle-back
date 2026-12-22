@@ -3,3 +3,6 @@ FROM docker.elastic.co/elasticsearch/elasticsearch:9.2.3
 
 # 노리 형태소 분석기 설치
 RUN elasticsearch-plugin install analysis-nori
+
+# ICU 분석기 설치 (오타 교정용 title.spell이 한글을 자모로 풀 때 쓴다: icu_normalizer)
+RUN elasticsearch-plugin install analysis-icu

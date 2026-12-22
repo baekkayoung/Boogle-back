@@ -6,7 +6,6 @@ import co.elastic.clients.elasticsearch._types.aggregations.Aggregation;
 import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
 import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType;
 import co.elastic.clients.elasticsearch.core.search.FieldSuggester;
-import co.elastic.clients.elasticsearch.core.search.StringDistance;
 import co.elastic.clients.elasticsearch.core.search.SuggestSort;
 import co.elastic.clients.elasticsearch.core.search.Suggester;
 import co.elastic.clients.json.JsonData;
@@ -14,6 +13,7 @@ import com.boogle.boogle.book.api.dto.*;
 import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.document.BookDocument;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import com.boogle.boogle.search.domain.SpellCorrection;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +33,7 @@ import org.springframework.data.elasticsearch.core.query.HighlightQuery;
 import org.springframework.data.elasticsearch.core.query.highlight.Highlight;
 import org.springframework.data.elasticsearch.core.query.highlight.HighlightField;
 import org.springframework.data.elasticsearch.core.query.highlight.HighlightFieldParameters;
+import org.springframework.data.elasticsearch.core.suggest.response.Suggest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -327,21 +328,12 @@ public class BookSearchEsImpl implements BookSearchService {
                         )), BookDocument.class
                 ))
                 .withPageable(pageable)
+                // 오타 교정: title.spell은 제목을 자모로 풀어 색인하므로 자모 단위로 비교한다 ("경졔" → 경제)
+                // - 짧은 단어는 자모 1개, 긴 단어(자모 5개 이상)는 2개 틀림까지 고친다. 짧은 단어에 2개를 허용하면 "셔츠" → "세트"처럼 엉뚱해진다
+                // - term suggester는 단어 길이별 max_edits를 줄 수 없어 두 개로 나눠 보낸다 (min_word_length도 자모 수로 센다)
                 .withSuggester(Suggester.of(s -> s
-                        .suggesters("spell-check", FieldSuggester.of(fs -> fs
-                                .text(request.keyword().trim()) // 오타 단어
-                                .term(t -> t
-                                        .field("title.spell")
-                                        // 색인에 없는 단어에만 제안한다 (Elasticsearch 기본값)
-                                        // Always는 맞게 쓴 단어도 비슷한 다른 단어로 바꿔 "여행" → "여자" 같은 교정어가 저품질 검색어 기록에 남았다
-                                        .suggestMode(SuggestMode.Missing)
-                                        .sort(SuggestSort.Score)           // 점수 순 정렬
-                                        .minWordLength(2)                  // 2글자 이상 단어 포함
-                                        .prefixLength(0)                   // 접두사 제한 없음
-                                        .maxEdits(2)                       // 오타 2글자까지 허용
-                                        .stringDistance(StringDistance.JaroWinkler) // 한글에 안정적
-                                )
-                        ))
+                        .suggesters(SPELL_SHORT, spellSuggester(request.keyword().trim(), 1, 2))
+                        .suggesters(SPELL_LONG, spellSuggester(request.keyword().trim(), 2, 5))
                 ))
                 .withSort(sort)
                 .withAggregation("category_count", Aggregation.of(a -> a
@@ -378,29 +370,7 @@ public class BookSearchEsImpl implements BookSearchService {
         String esSuggestedKeyword = null;
 
         if (searchHits.hasSuggest()) {
-            var suggestion = searchHits.getSuggest().getSuggestion("spell-check");
-            if (suggestion != null && suggestion.getEntries() != null) {
-                StringBuilder suggestedSentence = new StringBuilder();
-                boolean hasAnyCorrection = false;
-
-                for (var entry : suggestion.getEntries()) {
-                    if (!entry.getOptions().isEmpty()) {
-                        // 오타 발견: 첫 번째 추천 단어로 교체
-                        suggestedSentence.append(entry.getOptions().get(0).getText()).append(" ");
-                        hasAnyCorrection = true;
-                    } else {
-                        // 정상 단어: 원본 유지
-                        suggestedSentence.append(entry.getText()).append(" ");
-                    }
-                }
-
-                if (hasAnyCorrection) {
-                    String fullSuggestion = suggestedSentence.toString().trim();
-                    if (!keyword.equals(fullSuggestion)) {
-                        esSuggestedKeyword = fullSuggestion;
-                    }
-                }
-            }
+            esSuggestedKeyword = SpellCorrection.correct(keyword, spellWords(searchHits.getSuggest())).orElse(null);
         }
 
         // 검색 결과가 3건 미만일 때 실패어 기록하기
@@ -612,6 +582,45 @@ public class BookSearchEsImpl implements BookSearchService {
     // multi_match 필드 표기 "필드^가중치" (3.0 → "3"처럼 불필요한 소수점은 뺌)
     private String withBoost(String field, float value) {
         return field + "^" + new BigDecimal(Float.toString(value)).stripTrailingZeros().toPlainString();
+    }
+
+    private static final String SPELL_SHORT = "spell-check";
+    private static final String SPELL_LONG = "spell-check-long";
+
+    // 오타 교정 요청 하나: 색인에 없는 단어에만(missing) 제안한다. Always는 맞게 쓴 단어도 바꿔 "여행" → "여자"가 나왔다
+    private static FieldSuggester spellSuggester(String text, int maxEdits, int minJamoLength) {
+        return FieldSuggester.of(fs -> fs
+                .text(text)
+                .term(t -> t
+                        .field("title.spell")
+                        .suggestMode(SuggestMode.Missing)
+                        .sort(SuggestSort.Score)
+                        .prefixLength(0)
+                        .maxEdits(maxEdits)
+                        .minWordLength(minJamoLength)));
+    }
+
+    // 두 오타 교정 결과를 단어마다 짝지어 SpellCorrection에 넘긴다 (같은 검색어·분석기라 단어 순서가 같다)
+    private static List<SpellCorrection.Word> spellWords(Suggest suggest) {
+        var shortEntries = entries(suggest, SPELL_SHORT);
+        var longEntries = entries(suggest, SPELL_LONG);
+        List<SpellCorrection.Word> words = new ArrayList<>();
+        for (int i = 0; i < shortEntries.size(); i++) {
+            var entry = shortEntries.get(i);
+            var longEntry = i < longEntries.size() ? longEntries.get(i) : null;
+            words.add(new SpellCorrection.Word(entry.getText(), firstOption(entry), longEntry == null ? null : firstOption(longEntry)));
+        }
+        return words;
+    }
+
+    private static List<? extends Suggest.Suggestion.Entry<?>> entries(
+            Suggest suggest, String name) {
+        var suggestion = suggest.getSuggestion(name);
+        return suggestion == null || suggestion.getEntries() == null ? List.of() : suggestion.getEntries();
+    }
+
+    private static String firstOption(Suggest.Suggestion.Entry<?> entry) {
+        return entry.getOptions().isEmpty() ? null : entry.getOptions().get(0).getText();
     }
 
     // 현재 요청을 보내는 사용자의 IP를 찾아내는 메서드
