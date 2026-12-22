@@ -6,7 +6,9 @@ import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.ProductType;
 import com.boogle.boogle.search.domain.SynonymDictionary;
 import com.querydsl.core.types.dsl.BooleanExpression;
+import com.querydsl.core.types.dsl.CaseBuilder;
 import com.querydsl.core.types.dsl.Expressions;
+import com.querydsl.core.types.dsl.StringExpression;
 import com.querydsl.core.types.dsl.StringPath;
 import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
@@ -18,9 +20,11 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import com.querydsl.core.types.OrderSpecifier;
@@ -42,6 +46,9 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
 
     // 초성으로만 된 검색어 단어 (호환 자모 ㄱ~ㅎ, 예: "ㅎㄹ", "ㅍㅇㅆ")
     private static final Pattern CHOSUNG_WORD = Pattern.compile("^[\u3131-\u314e]+$");
+
+    // search_words SQL 함수가 단어를 나누는 기준: 글자·숫자가 아닌 것
+    private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
 
     @Override
     public Page<Book> searchBooks(BookSearchRequest request, Pageable pageable, SynonymDictionary synonyms) {
@@ -77,6 +84,67 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
                 );
 
         return PageableExecutionUtils.getPage(content, pageable, countQuery::fetchOne);
+    }
+
+    // 자동완성 후보
+    // - 초성으로만 된 검색어("ㅎㄹ ㅍㅌ"): 단어마다 제목 초성 단어의 앞부분 (검색의 초성 규칙과 같음)
+    // - 그 밖: 단어마다 제목 단어의 앞부분이거나(순서 무관), 저자에서 이어진 단어의 앞부분("히가시노 게")
+    //   예) "해리 포터" → 해리 포터와 마법사의 돌
+    // - 순서: 제목이 검색어와 같음 → 제목이 검색어로 시작 → 제목에서 찾음 → 저자에서 찾음 → 짧은 제목
+    // - 비교 식 모양은 db/search/03-title-chosung.sql, 04-suggest-words.sql의 인덱스와 맞춰야 인덱스를 쓴다
+    @Override
+    public List<Book> findSuggestionCandidates(String keyword, int limit) {
+        if (!StringUtils.hasText(keyword)) return List.of();
+        String lowered = keyword.trim().toLowerCase(Locale.ROOT);
+
+        BooleanExpression where;
+        List<OrderSpecifier<?>> orders = new ArrayList<>();
+        orders.add(firstWhen(compactTitle().eq(compact(lowered))));
+
+        String[] chosungWords = lowered.split("\\s+");
+        if (Arrays.stream(chosungWords).allMatch(word -> CHOSUNG_WORD.matcher(word).matches())) {
+            where = allOf(Arrays.asList(chosungWords), this::titleChosungStartsWith);
+            orders.add(firstWhen(titleChosung().like(" " + escapeLike(String.join(" ", chosungWords)) + "%", LIKE_ESCAPE)));
+        } else {
+            List<String> words = Arrays.stream(NON_WORD.split(lowered)).filter(word -> !word.isEmpty()).toList();
+            if (words.isEmpty()) return List.of();
+            String phrase = escapeLike(String.join(" ", words));
+            BooleanExpression titleMatch = allOf(words, word -> words(book.title).like("% " + escapeLike(word) + "%", LIKE_ESCAPE));
+            BooleanExpression authorMatch = words(book.author).like("% " + phrase + "%", LIKE_ESCAPE);
+            where = titleMatch.or(authorMatch);
+            orders.add(firstWhen(words(book.title).like(" " + phrase + "%", LIKE_ESCAPE)));
+            orders.add(firstWhen(titleMatch));
+        }
+        orders.add(book.title.length().asc());
+        orders.add(book.id.asc());
+
+        return queryFactory
+                .selectFrom(book)
+                .where(where)
+                .orderBy(orders.toArray(OrderSpecifier[]::new))
+                .limit(limit)
+                .fetch();
+    }
+
+    // 조건을 만족하는 책을 앞에 둔다
+    private static OrderSpecifier<Integer> firstWhen(BooleanExpression condition) {
+        return new CaseBuilder().when(condition).then(0).otherwise(1).asc();
+    }
+
+    private static BooleanExpression allOf(List<String> words, Function<String, BooleanExpression> condition) {
+        return words.stream().map(condition).reduce(BooleanExpression::and).orElseThrow();
+    }
+
+    private StringExpression words(StringPath field) {
+        return Expressions.stringTemplate("function('search_words' as String, {0})", field);
+    }
+
+    private StringExpression compactTitle() {
+        return Expressions.stringTemplate("function('search_compact' as String, {0})", book.title);
+    }
+
+    private StringExpression titleChosung() {
+        return Expressions.stringTemplate("function('search_chosung' as String, {0})", book.title);
     }
 
     // 1. 키워드 조건
@@ -129,8 +197,7 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // - search_chosung(title)은 " ㅎㄹ ㅍㅌㅇ ㅁㅂㅅㅇ ㄷ"처럼 단어마다 앞에 공백이 있어, "% ㅎㄹ%"가 단어 앞부분 비교가 된다
     // - 비교 식 모양은 db/search/03-title-chosung.sql의 인덱스와 맞춰야 인덱스를 쓴다
     private BooleanExpression titleChosungStartsWith(String chosung) {
-        return Expressions.stringTemplate("function('search_chosung' as String, {0})", book.title)
-                .like("% " + escapeLike(chosung) + "%", LIKE_ESCAPE);
+        return titleChosung().like("% " + escapeLike(chosung) + "%", LIKE_ESCAPE);
     }
 
     // search_compact SQL 함수와 같은 일: 소문자로 바꾸고 공백·특수 빈칸을 지운다

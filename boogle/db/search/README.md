@@ -9,6 +9,7 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | `01-book-indexes.sql` | 띄어쓰기 무시 함수 `search_compact`, 제목·저자·출판사(`search_compact(컬럼)`)와 설명(`lower(description)`)에 2글자 인덱스. 앱 쿼리 모양과 같음 |
 | `02-search-synonym.sql` | 검색 동의어 규칙 테이블 `search_synonym` |
 | `03-title-chosung.sql` | 제목 초성 함수 `search_chosung`, 제목 초성 2글자 인덱스 |
+| `04-suggest-words.sql` | 자동완성용 단어 함수 `search_words`, 제목·저자 단어 2글자 인덱스 |
 
 ## 왜 pg_bigm인가
 양방향 LIKE(`'%자바%'`)는 일반 인덱스(B-Tree)를 쓰지 못해 테이블 전체를 읽습니다.
@@ -42,6 +43,15 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 - 앱은 `search_chosung(title) like '% ㅎㄹ%'`로 **제목 어떤 단어의 앞부분**인지 봅니다. 단어 중간("ㅌㅇ")이나 단어를 넘어 이어지는 초성("ㄹㅍ")으로는 찾지 않습니다.
 - 띄어 쓴 제목은 붙인 초성으로 찾지 않습니다("ㅎㄹㅍㅌ"로 "해리 포터"를 못 찾음). ES도 같습니다.
 - `search_chosung` 내용을 바꾸면 이 함수로 만든 인덱스를 다시 만들어야 합니다(`REINDEX INDEX idx_books_title_chosung_bigm`).
+
+## 자동완성 (search_words)
+검색창 자동완성(`/api/search/suggestions`)은 제목·저자 **단어의 앞부분**으로 찾습니다.
+
+- `search_words(t)`는 글을 단어 모양으로 바꿉니다. 예) "Do it! 점프 투 파이썬" → " do it 점프 투 파이썬"
+- 제목: 검색어 단어마다 `search_words(title) like '% 단어%'` (순서 무관). "해리 포터" → 해리 포터와 마법사의 돌
+- 저자: 이어진 단어의 앞부분 `search_words(author) like '% 히가시노 게%'`
+- 초성으로만 된 검색어("ㅎㄹ ㅍㅌ")는 제목 초성으로 찾습니다(`search_chosung`, 띄어 써도 됨)
+- 순서: 제목이 검색어와 같음 → 제목이 검색어로 시작 → 제목에서 찾음 → 저자에서 찾음 → 짧은 제목. 30권을 가져와 Elasticsearch와 같은 정리(`SuggestionRanker`)로 10개를 보여 줍니다.
 
 ## 로컬 (docker compose)
 공식 `postgres:16` 이미지에는 pg_bigm이 없어 `Dockerfile-pg`로 빌드합니다.

@@ -77,7 +77,15 @@ public class BookSearchDbImpl implements BookSearchService {
 
     @Override
     public List<SuggestionResponse> getSuggestions(String keyword) {
-        return List.of();
+        String cleanKeyword = keyword.trim().toLowerCase();
+        if (cleanKeyword.isEmpty()) return List.of();
+
+        List<SuggestionRanker.Candidate> candidates = bookRepository
+                .findSuggestionCandidates(cleanKeyword, SuggestionRanker.CANDIDATE_SIZE).stream()
+                .map(book -> new SuggestionRanker.Candidate(book.getTitle(), book.getAuthor()))
+                .toList();
+
+        return SuggestionRanker.rank(cleanKeyword, candidates);
     }
 
 
