@@ -40,6 +40,9 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // search_compact가 지우는 문자 (db/search/01-book-indexes.sql: 공백, 줄바꿈 없는 공백, 전각 공백, 탭, 줄바꿈)
     private static final Pattern COMPACT_BLANKS = Pattern.compile("[ \u00a0\u3000\t\n\r]");
 
+    // 초성으로만 된 검색어 단어 (호환 자모 ㄱ~ㅎ, 예: "ㅎㄹ", "ㅍㅇㅆ")
+    private static final Pattern CHOSUNG_WORD = Pattern.compile("^[\u3131-\u314e]+$");
+
     @Override
     public Page<Book> searchBooks(BookSearchRequest request, Pageable pageable, SynonymDictionary synonyms) {
 
@@ -84,6 +87,7 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // - 비교 식 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
     // - 검색어가 ISBN이면 ISBN으로만 찾는다 (standard_id 유니크 인덱스 사용)
     // - 단어에 동의어 규칙이 있으면 그 단어들 중 하나라도 있으면 일치한다 ("쟈바" → 쟈바·자바·java …)
+    // - 초성으로만 된 단어는 제목 초성 단어의 앞부분과도 비교한다 ("ㅎㄹ ㅍㅌ" → 해리 포터와 마법사의 돌)
     private BooleanExpression keywordCondition(String keyword, List<String> conditions, SynonymDictionary synonyms) {
 
         if (!StringUtils.hasText(keyword)) return null;
@@ -101,6 +105,9 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
                     wordMatch = (wordMatch == null) ? exp : wordMatch.or(exp);
                 }
             }
+            if (fields.contains(book.title) && CHOSUNG_WORD.matcher(word).matches()) {
+                wordMatch = wordMatch.or(titleChosungStartsWith(word));
+            }
             result = (result == null) ? wordMatch : result.and(wordMatch);
         }
         return result;
@@ -116,6 +123,14 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
         String pattern = "%" + escapeLike(compact(word)) + "%";
         return Expressions.stringTemplate("function('search_compact' as String, {0})", field)
                 .like(pattern, LIKE_ESCAPE);
+    }
+
+    // 제목의 초성 단어 중 하나가 이 초성으로 시작하는지 (Elasticsearch titleChosung 필드와 같은 규칙)
+    // - search_chosung(title)은 " ㅎㄹ ㅍㅌㅇ ㅁㅂㅅㅇ ㄷ"처럼 단어마다 앞에 공백이 있어, "% ㅎㄹ%"가 단어 앞부분 비교가 된다
+    // - 비교 식 모양은 db/search/03-title-chosung.sql의 인덱스와 맞춰야 인덱스를 쓴다
+    private BooleanExpression titleChosungStartsWith(String chosung) {
+        return Expressions.stringTemplate("function('search_chosung' as String, {0})", book.title)
+                .like("% " + escapeLike(chosung) + "%", LIKE_ESCAPE);
     }
 
     // search_compact SQL 함수와 같은 일: 소문자로 바꾸고 공백·특수 빈칸을 지운다
