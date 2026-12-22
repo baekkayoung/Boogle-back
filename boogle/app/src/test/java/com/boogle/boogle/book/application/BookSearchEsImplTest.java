@@ -266,6 +266,59 @@ class BookSearchEsImplTest {
                 .containsExactly("title.suggest^4.5", "author^2");
     }
 
+    @Test
+    @DisplayName("자동완성: 여러 단어면 지금 조건에 더해 단어마다 제목 단어의 앞부분 조건(match AND)으로도 찾는다")
+    void suggestion_multi_word_adds_title_word_prefix_and() {
+        boost.getSuggest().setTitlePrefix(4.5F);
+        stubSearch(searchHits(0, Float.NaN));
+
+        bookSearchService.getSuggestions("해리 포터");
+
+        var bool = capturedQuery().bool();
+        assertThat(bool.must()).isEmpty();
+        assertThat(bool.minimumShouldMatch()).isEqualTo("1");
+        assertThat(bool.should()).hasSize(2);
+        assertThat(bool.should().get(0).multiMatch().type()).isEqualTo(TextQueryType.PhrasePrefix);
+        var match = bool.should().get(1).match();
+        assertThat(match.field()).isEqualTo("title.suggest");
+        assertThat(match.query().stringValue()).isEqualTo("해리 포터");
+        assertThat(match.operator()).isEqualTo(Operator.And);
+        assertThat(match.boost()).isEqualTo(4.5F);
+    }
+
+    @Test
+    @DisplayName("자동완성: 한 단어는 지금 쿼리 그대로다 (phrase_prefix 하나)")
+    void suggestion_single_word_keeps_query() {
+        stubSearch(searchHits(0, Float.NaN));
+
+        bookSearchService.getSuggestions("해리");
+
+        var bool = capturedQuery().bool();
+        assertThat(bool.should()).isEmpty();
+        assertThat(bool.must()).hasSize(1);
+        assertThat(bool.must().get(0).multiMatch().type()).isEqualTo(TextQueryType.PhrasePrefix);
+    }
+
+    @Test
+    @DisplayName("자동완성: 띄어 쓴 초성은 초성 필드에서 단어마다 앞부분(match AND)으로 찾고, 붙인 초성은 그대로다")
+    void suggestion_spaced_chosung_uses_chosung_and() {
+        boost.getSuggest().setTitleChosung(5F);
+        stubSearch(searchHits(0, Float.NaN));
+
+        bookSearchService.getSuggestions("ㅎㄹ ㅍㅌ");
+        bookSearchService.getSuggestions("ㅎㄹㅍㅌ");
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(elasticsearchOperations, times(2)).search(captor.capture(), eq(BookDocument.class));
+        var spaced = ((NativeQuery) captor.getAllValues().get(0)).getQuery().bool().must().get(0).match();
+        assertThat(spaced.field()).isEqualTo("titleChosung");
+        assertThat(spaced.operator()).isEqualTo(Operator.And);
+        assertThat(spaced.boost()).isEqualTo(5F);
+        var joined = ((NativeQuery) captor.getAllValues().get(1)).getQuery().bool().must().get(0);
+        assertThat(joined.isMatchPhrasePrefix()).isTrue();
+        assertThat(joined.matchPhrasePrefix().field()).isEqualTo("titleChosung");
+    }
+
     private co.elastic.clients.elasticsearch._types.query_dsl.Query capturedQuery() {
         ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
         verify(elasticsearchOperations).search(captor.capture(), eq(BookDocument.class));
