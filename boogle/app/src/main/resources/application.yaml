@@ -32,6 +32,9 @@ management:
 search:
   es:
     enabled: true
+  # ES 동의어가 적용되고 있는지 확인하는 간격 (ES 재시작 직후 꺼지면 다시 읽힌다, SynonymHealthChecker)
+  synonym-check:
+    interval: 60s
   # 검색 필드별 가중치 (값을 바꾸면 재빌드 없이 재시작만으로 반영)
   boost:
     title-exact: 100       # 제목 전체 일치
