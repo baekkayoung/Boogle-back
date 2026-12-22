@@ -526,18 +526,47 @@ public class BookSearchEsImpl implements BookSearchService {
         try {
             String cleanKeyword = keyword.trim().toLowerCase(); // 공백 제거
             if (cleanKeyword.isEmpty()) return List.of(); // 빈 리스트시 반환
-            boolean isChosung = cleanKeyword.matches("^[ㄱ-ㅎ]+$"); // 초성 검색 여부 결정
+            boolean isChosung = cleanKeyword.matches("^[ㄱ-ㅎ]+(\\s+[ㄱ-ㅎ]+)*$"); // 초성 검색 여부 결정 (띄어 써도 초성)
+            // 여러 단어인지 ("해리 포터")
+            // - phrase_prefix는 단어들이 바로 옆 위치에 있어야 하는데, 자동완성 필드는 앞부분 조각(해, 해리, 포, 포터)마다 위치가 따로 붙어
+            //   두 번째 단어를 끝까지 치면 못 찾는다 ("해리 포" 10개 → "해리 포터" 0개)
+            // - 그래서 여러 단어면 "단어마다 제목 단어의 앞부분"(match AND) 조건으로도 찾는다. 한 단어는 쿼리를 바꾸지 않는다
+            boolean isMultiWord = cleanKeyword.split("\\s+").length > 1;
 
             NativeQuery query = NativeQuery.builder()
                     .withQuery(q -> q.bool(b -> { // bool 쿼리
                         // 일반 텍스트 검색 (제목, 저자)
-                        if (isChosung) {
+                        if (isChosung && isMultiWord) {
+                            // 띄어 쓴 초성은 단어마다 제목 초성 단어의 앞부분 ("ㅎㄹ ㅍㅌ")
+                            b.must(s -> s.match(m -> m
+                                    .field("titleChosung")
+                                    .query(cleanKeyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getSuggest().getTitleChosung())
+                            ));
+                        } else if (isChosung) {
                             // 초성이면 초성 필드만 검색
                             b.must(s -> s.matchPhrasePrefix(mpp -> mpp
                                     .field("titleChosung")
                                     .query(cleanKeyword)
                                     .boost(boost.getSuggest().getTitleChosung())
                             ));
+                        } else if (isMultiWord) {
+                            // 여러 단어: 지금 조건 또는 단어마다 제목 단어의 앞부분
+                            b.should(s -> s.multiMatch(mm -> mm
+                                    .query(cleanKeyword)
+                                    .fields(
+                                            withBoost("title.suggest", boost.getSuggest().getTitlePrefix()),
+                                            withBoost("author", boost.getSuggest().getAuthorPrefix()))
+                                    .type(TextQueryType.PhrasePrefix)
+                            ));
+                            b.should(s -> s.match(m -> m
+                                    .field("title.suggest")
+                                    .query(cleanKeyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getSuggest().getTitlePrefix())
+                            ));
+                            b.minimumShouldMatch("1");
                         } else {
                             // 일반 검색은 제목 + 저자만
                             b.must(s -> s.multiMatch(mm -> mm
