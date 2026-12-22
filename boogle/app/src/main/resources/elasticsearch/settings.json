@@ -4,6 +4,13 @@
     "number_of_replicas": 0
   },
   "analysis": {
+    "char_filter": {
+      "jamo_nfd": {
+        "type": "icu_normalizer",
+        "name": "nfc",
+        "mode": "decompose"
+      }
+    },
     "normalizer": {
       "lowercase_normalizer": {
         "type": "custom",
@@ -57,6 +64,7 @@
       },
       "korean_spell_analyzer": {
         "type": "custom",
+        "char_filter": ["jamo_nfd"],
         "tokenizer": "standard",
         "filter": [
           "lowercase"

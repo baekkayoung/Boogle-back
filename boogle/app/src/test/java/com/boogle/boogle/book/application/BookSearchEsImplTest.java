@@ -321,7 +321,7 @@ class BookSearchEsImplTest {
     }
 
     @Test
-    @DisplayName("오타 교정은 색인에 없는 단어에만 제안받는다 (맞게 쓴 단어는 바꾸지 않음)")
+    @DisplayName("오타 교정은 색인에 없는 단어에만, 짧은 단어는 자모 1개·긴 단어(자모 5개 이상)는 2개 틀림까지 제안받는다")
     void spell_check_suggests_only_missing_terms() {
         stubSearch(searchHits(3, 1.0F));
 
@@ -329,9 +329,17 @@ class BookSearchEsImplTest {
 
         ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
         verify(elasticsearchOperations).search(captor.capture(), eq(BookDocument.class));
-        var term = ((NativeQuery) captor.getValue()).getSuggester().suggesters().get("spell-check").term();
-        assertThat(term.field()).isEqualTo("title.spell");
-        assertThat(term.suggestMode()).isEqualTo(SuggestMode.Missing);
+        var suggesters = ((NativeQuery) captor.getValue()).getSuggester().suggesters();
+        var shortTerm = suggesters.get("spell-check").term();
+        assertThat(shortTerm.field()).isEqualTo("title.spell");
+        assertThat(shortTerm.suggestMode()).isEqualTo(SuggestMode.Missing);
+        assertThat(shortTerm.maxEdits()).isEqualTo(1);
+        assertThat(shortTerm.minWordLength()).isEqualTo(2);
+        var longTerm = suggesters.get("spell-check-long").term();
+        assertThat(longTerm.field()).isEqualTo("title.spell");
+        assertThat(longTerm.suggestMode()).isEqualTo(SuggestMode.Missing);
+        assertThat(longTerm.maxEdits()).isEqualTo(2);
+        assertThat(longTerm.minWordLength()).isEqualTo(5);
     }
 
     private co.elastic.clients.elasticsearch._types.query_dsl.Query capturedQuery() {
