@@ -263,6 +263,50 @@ class DbSearchIntegrationTest {
         assertThat(searchWithSynonyms("hp")).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
     }
 
+    @Test
+    @DisplayName("초성: 검색어 단어가 제목 단어의 초성 앞부분이면 찾는다 (ES titleChosung과 같은 규칙)")
+    void search_by_title_chosung() {
+        assertThat(search("ㅎㄹ ㅍㅌ", null)).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(search("ㅇㄹ ㅇㅈ", null)).extracting(Book::getTitle).containsExactly("어린 왕자");
+        // 줄바꿈 없는 공백도 단어 구분이다 ("노인과\u00a0바다")
+        assertThat(search("ㄴㅇㄱ ㅂㄷ", null)).extracting(Book::getTitle).containsExactly("노인과\u00a0바다");
+    }
+
+    @Test
+    @DisplayName("초성: 단어 중간이나 단어를 넘어 이어지는 초성으로는 찾지 않는다 (ES와 같음)")
+    void search_by_title_chosung_matches_word_start_only() {
+        // "해리 포터" → ㅎㄹ ㅍㅌ: "ㄹㅍ"는 두 단어에 걸치고, "ㅌㅇ"는 "포터와"(ㅍㅌㅇ)의 중간이다
+        assertThat(search("ㄹㅍ", null)).isEmpty();
+        assertThat(search("ㅌㅇ", null)).isEmpty();
+        // 띄어 쓴 제목은 붙인 초성으로 찾지 않는다 (ES도 같음, 두 방식 공통의 알려진 한계)
+        assertThat(search("ㅎㄹㅍㅌ", null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("초성: 제목을 검색 대상으로 고르지 않으면 초성으로 찾지 않는다")
+    void search_by_title_chosung_only_when_title_selected() {
+        assertThat(search("ㅎㄹ ㅍㅌ", List.of("title"))).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(search("ㅎㄹ ㅍㅌ", List.of("author"))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("초성: 일반 단어와 섞어 쓰면 단어마다 조건을 모두 만족해야 한다")
+    void search_by_title_chosung_with_other_words() {
+        assertThat(search("롤링 ㅎㄹ", null)).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(search("한강 ㅎㄹ", null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("초성 검색은 제목 초성 2글자 인덱스를 쓸 수 있는 쿼리 모양이다")
+    void search_by_title_chosung_uses_bigm_index() {
+        search("ㅎㄹ", null, 1);
+        String countSql = SqlCapture.find("select count(");
+
+        String plan = explainWithoutSeqScan(countSql, "% ㅎㄹ%");
+
+        assertThat(plan).contains("idx_books_title_chosung_bigm");
+    }
+
     private List<Book> search(String keyword, List<String> conditions) {
         return search(keyword, conditions, 15);
     }
