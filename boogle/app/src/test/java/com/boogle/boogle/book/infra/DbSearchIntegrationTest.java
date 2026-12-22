@@ -61,6 +61,16 @@ class DbSearchIntegrationTest {
                 "2026-01-01", "1980년 5월 광주를 그린 장편소설", 20000, "DOMESTIC", null, null, null));
         bookRepository.save(book(category, "해리 포터와 마법사의 돌", "J.K. 롤링", "문학수첩",
                 "마법 학교 이야기"));
+        bookRepository.save(book(category, "어린 왕자", "앙투안 드 생텍쥐페리", "열린책들",
+                "사막에 불시착한 비행사"));
+        bookRepository.save(book(category, "노인과\u00a0바다", "어니스트 헤밍웨이", "민음사",
+                "늙은 어부의 사투"));
+        bookRepository.save(book(category, "사막의 비행사", "김작가", "문학 동네",
+                "어린 왕자를 닮은 소년의 이야기"));
+        bookRepository.save(book(category, "100% 리얼 영어", "박작가", "영어사",
+                "회화 표현 모음"));
+        bookRepository.save(book(category, "1000개의 질문", "최작가", "질문사",
+                "생각을 여는 질문 모음"));
         SqlCapture.clear();
     }
 
@@ -114,6 +124,37 @@ class DbSearchIntegrationTest {
     }
 
     @Test
+    @DisplayName("제목·저자·출판사는 띄어쓰기를 무시하고 찾는다")
+    void search_ignores_spaces() {
+        assertThat(search("해리포터", null)).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+        assertThat(search("어린왕자", List.of("title"))).extracting(Book::getTitle).containsExactly("어린 왕자");
+        assertThat(search("어니스트헤밍웨이", List.of("author"))).extracting(Book::getTitle).containsExactly("노인과\u00a0바다");
+        assertThat(search("문학동네", List.of("publisher"))).extracting(Book::getTitle).containsExactly("사막의 비행사");
+    }
+
+    @Test
+    @DisplayName("줄바꿈 없는 공백(\\u00a0)이 든 제목도 띄어쓰기를 무시하고 찾는다")
+    void search_ignores_non_breaking_space() {
+        assertThat(search("노인과바다", null)).extracting(Book::getTitle).containsExactly("노인과\u00a0바다");
+    }
+
+    @Test
+    @DisplayName("설명은 띄어쓰기를 무시하지 않는다")
+    void search_does_not_ignore_spaces_in_description() {
+        // "사막의 비행사"는 설명에만 "어린 왕자"가 있으므로 "어린왕자"로는 찾지 않는다
+        assertThat(search("어린왕자", null)).extracting(Book::getTitle).containsExactly("어린 왕자");
+        assertThat(search("어린 왕자", null)).extracting(Book::getTitle)
+                .containsExactlyInAnyOrder("어린 왕자", "사막의 비행사");
+    }
+
+    @Test
+    @DisplayName("검색어의 %와 _는 글자 그대로 찾는다")
+    void search_escapes_like_wildcards() {
+        assertThat(search("100%", null)).extracting(Book::getTitle).containsExactly("100% 리얼 영어");
+        assertThat(search("1_0", null)).isEmpty();
+    }
+
+    @Test
     @DisplayName("여러 단어 검색 쿼리도 네 컬럼의 2글자 인덱스를 쓴다")
     void search_words_query_uses_bigm_indexes() {
         // 전체 건수 쿼리는 결과가 한 페이지보다 많아야 나간다.
@@ -123,9 +164,9 @@ class DbSearchIntegrationTest {
 
         assertThat(countSql.split("like", -1)).hasSize(9);
         assertThat(explainWithoutSeqScan(countSql, "%출판%")).contains(
-                "idx_books_title_bigm",
-                "idx_books_author_bigm",
-                "idx_books_publisher_bigm",
+                "idx_books_title_compact_bigm",
+                "idx_books_author_compact_bigm",
+                "idx_books_publisher_compact_bigm",
                 "idx_books_description_bigm");
     }
 
@@ -159,9 +200,9 @@ class DbSearchIntegrationTest {
         String plan = explainWithoutSeqScan(countSql, "%출판%");
 
         assertThat(plan).contains(
-                "idx_books_title_bigm",
-                "idx_books_author_bigm",
-                "idx_books_publisher_bigm",
+                "idx_books_title_compact_bigm",
+                "idx_books_author_compact_bigm",
+                "idx_books_publisher_compact_bigm",
                 "idx_books_description_bigm");
     }
 
