@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -167,6 +168,32 @@ class BookSearchEsImplTest {
             assertThat(q.match().operator()).isEqualTo(Operator.And);
             assertThat(q.match().boost()).isEqualTo(9.0F);
         });
+    }
+
+    @Test
+    @DisplayName("검색어가 ISBN이면 ISBN으로만 찾고, 결과가 적어도 실패어로 기록하지 않는다")
+    void search_by_isbn() {
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("978-89-364-3412-0", List.of("title")));
+
+        co.elastic.clients.elasticsearch._types.query_dsl.Query query = capturedQuery();
+        assertThat(query.bool().must()).singleElement().satisfies(q -> {
+            assertThat(q.term().field()).isEqualTo("isbn");
+            assertThat(q.term().value().stringValue()).isEqualTo("9788936434120");
+        });
+        assertThat(query.bool().should()).isEmpty();
+        verify(lowQualityKeywordDailyService, never()).recordLowQualityKeyword(any(), any());
+    }
+
+    @Test
+    @DisplayName("ISBN이 아닌 검색어는 결과가 3건 미만이면 실패어로 기록한다")
+    void search_records_low_quality_keyword() {
+        stubSearch(searchHits(1, 1.0F, hit("자바 도서", 1.0F)));
+
+        bookSearchService.search(request("자바", "accuracy", 0));
+
+        verify(lowQualityKeywordDailyService).recordLowQualityKeyword(eq("자바"), any());
     }
 
     @Test

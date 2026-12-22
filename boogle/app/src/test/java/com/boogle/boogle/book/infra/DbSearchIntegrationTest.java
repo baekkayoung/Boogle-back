@@ -57,8 +57,8 @@ class DbSearchIntegrationTest {
                 "올레길을 따라 걷는 여행 안내서"));
         bookRepository.save(book(category, "자바의 정석", "남궁성", "도우출판",
                 "객체지향 프로그래밍 입문"));
-        bookRepository.save(book(category, "소년이 온다", "한강", "창비",
-                "1980년 5월 광주를 그린 장편소설"));
+        bookRepository.save(new Book(category, "소년이 온다", "9788936434120", "한강", "창비",
+                "2026-01-01", "1980년 5월 광주를 그린 장편소설", 20000, "DOMESTIC", null, null, null));
         bookRepository.save(book(category, "해리 포터와 마법사의 돌", "J.K. 롤링", "문학수첩",
                 "마법 학교 이야기"));
         SqlCapture.clear();
@@ -127,6 +127,26 @@ class DbSearchIntegrationTest {
                 "idx_books_author_bigm",
                 "idx_books_publisher_bigm",
                 "idx_books_description_bigm");
+    }
+
+    @Test
+    @DisplayName("ISBN은 하이픈을 넣거나 10자리로 쳐도 찾고, 제목만 골라도 ISBN으로 찾는다")
+    void search_by_isbn() {
+        assertThat(search("9788936434120", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("978-89-364-3412-0", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("8936434128", null)).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("9788936434120", List.of("title"))).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(search("9780000000002", null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("ISBN 검색 쿼리는 standard_id 유니크 인덱스를 쓴다")
+    void search_by_isbn_uses_unique_index() {
+        // 한 페이지에 1권만 가져오고 결과도 1권이면 전체 건수 쿼리가 나간다
+        search("9788936434120", null, 1);
+        String countSql = SqlCapture.find("select count(");
+
+        assertThat(explainWithoutSeqScan(countSql, "9788936434120")).contains("uq_standard_id");
     }
 
     @Test
