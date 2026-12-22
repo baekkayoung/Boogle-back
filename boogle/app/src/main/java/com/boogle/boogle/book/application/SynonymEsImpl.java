@@ -30,7 +30,7 @@ public class SynonymEsImpl implements SynonymService {
 
     public static final String SET_ID = "boogle-synonyms";   // settings.json의 synonyms_set과 같아야 함
     static final String SEED_PATH = "elasticsearch/synonyms.txt";
-    private static final String INDEX = "books";
+    static final String INDEX = "books";   // 앱이 검색하는 인덱스(또는 별칭) 이름
     private static final int MAX_RULES = 10_000;
 
     private static final Logger errorLogger = LoggerFactory.getLogger("ERROR_LOG");
