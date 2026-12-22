@@ -6,7 +6,7 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | 파일 | 내용 |
 |---|---|
 | `00-extensions.sql` | 확장 `pg_bigm`(2글자 조각 인덱스), `fuzzystrmatch`(글자 차이 계산) |
-| `01-book-indexes.sql` | 제목·저자·출판사·설명에 2글자 인덱스 (`lower(컬럼)`, 앱 쿼리 모양과 같음) |
+| `01-book-indexes.sql` | 띄어쓰기 무시 함수 `search_compact`, 제목·저자·출판사(`search_compact(컬럼)`)와 설명(`lower(description)`)에 2글자 인덱스. 앱 쿼리 모양과 같음 |
 
 ## 왜 pg_bigm인가
 양방향 LIKE(`'%자바%'`)는 일반 인덱스(B-Tree)를 쓰지 못해 테이블 전체를 읽습니다.
@@ -19,6 +19,12 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | 설치 | PostgreSQL에 함께 배포 | 별도 확장 (AWS RDS for PostgreSQL은 지원) |
 
 한국어는 "자바", "한강"처럼 2글자 검색어가 많아 pg_bigm을 씁니다.
+
+## 띄어쓰기 무시 (search_compact)
+제목·저자·출판사는 `search_compact(컬럼)`(소문자로 바꾸고 공백·특수 빈칸을 지운 값)과 검색어 단어를 비교합니다. 그래서 "해리포터"로 "해리 포터와 마법사의 돌"을, "어린왕자"로 "어린 왕자"를 찾습니다.
+
+- 설명은 글이 길어 서로 다른 단어가 붙어 엉뚱한 책이 많이 걸리므로 `lower(description)` 그대로 비교합니다.
+- `search_compact` 내용을 바꾸면 이 함수로 만든 인덱스를 다시 만들어야 합니다(`REINDEX INDEX ...`).
 
 ## 로컬 (docker compose)
 공식 `postgres:16` 이미지에는 pg_bigm이 없어 `Dockerfile-pg`로 빌드합니다.
@@ -37,6 +43,12 @@ done
 
 ## 운영 DB에 인덱스를 만들 때
 `CREATE INDEX`는 만드는 동안 `books` 테이블 쓰기를 막습니다. 데이터가 있는 운영 DB에서는 `01-book-indexes.sql`의 각 문장을 `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...`로 바꿔 하나씩 실행합니다(트랜잭션 밖에서만 가능).
+
+예전 `lower(컬럼)` 인덱스가 있는 DB를 바꿀 때는 이 순서로 합니다.
+1. `search_compact` 함수를 만든다.
+2. 새 인덱스 3개를 `CREATE INDEX CONCURRENTLY`로 만든다.
+3. 새 앱을 배포한다. (예전 앱은 `lower(컬럼)`을 쓰므로, 배포 전에 예전 인덱스를 지우면 검색이 느려진다)
+4. 예전 인덱스 3개를 `DROP INDEX CONCURRENTLY IF EXISTS`로 지운다.
 
 ## AWS RDS
 pg_bigm은 RDS에 이미 들어 있어 빌드할 필요가 없습니다. `rds_superuser` 권한이 있는 계정으로 같은 SQL 파일을 실행합니다.
