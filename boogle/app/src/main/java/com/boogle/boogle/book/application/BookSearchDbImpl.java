@@ -2,6 +2,7 @@ package com.boogle.boogle.book.application;
 
 import com.boogle.boogle.book.api.dto.*;
 import com.boogle.boogle.book.domain.Book;
+import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.infra.BookRepository;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
 import lombok.RequiredArgsConstructor;
@@ -35,7 +36,8 @@ public class BookSearchDbImpl implements BookSearchService {
         long totalHits = bookPage.getTotalElements();
         boolean isLowQuality = (totalHits == 0) || (totalHits < 3);
 
-        if (bookPage.isEmpty()) {
+        // ISBN 검색은 검색어 품질과 관계없으므로 실패어로 기록하지 않는다
+        if (bookPage.isEmpty() && IsbnKeyword.parse(keyword).isEmpty()) {
 
             // 로그 로직
             searchLogger.warn(

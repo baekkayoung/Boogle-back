@@ -11,6 +11,7 @@ import co.elastic.clients.elasticsearch.core.search.SuggestSort;
 import co.elastic.clients.elasticsearch.core.search.Suggester;
 import co.elastic.clients.json.JsonData;
 import com.boogle.boogle.book.api.dto.*;
+import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.document.BookDocument;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -96,151 +97,160 @@ public class BookSearchEsImpl implements BookSearchService {
                 break;
         }
 
+        // 검색어가 ISBN이면 ISBN으로만 찾는다 (하이픈·10자리 ISBN은 13자리로 바꿈)
+        String isbn = IsbnKeyword.parse(request.keyword()).orElse(null);
+
         NativeQuery query = NativeQuery.builder()
                 .withQuery(q -> q.bool(b -> {
 
                     String keyword = request.keyword().trim();
 
 
-                    // ️검색 대상 필드 활성화 결정
-                    boolean searchTitle = false;
-                    boolean searchAuthor = false;
-                    boolean searchPublisher = false;
-                    if (request.searchConditions() != null && !request.searchConditions().isEmpty()) {
-                        searchTitle = request.searchConditions().contains("title");
-                        searchAuthor = request.searchConditions().contains("author");
-                        searchPublisher = request.searchConditions().contains("publisher");
+                    if (isbn != null) {
+                        // ISBN 검색: ISBN만 보고 찾는다 (제목·저자 체크박스는 무시하고, 아래 필터는 그대로 적용)
+                        b.must(m -> m.term(t -> t.field("isbn").value(isbn)));
                     } else {
-                        // 아무것도 선택 안하면 전체 검색
-                        searchTitle = true;
-                        searchAuthor = true;
-                        searchPublisher = true;
+
+                        // ️검색 대상 필드 활성화 결정
+                        boolean searchTitle = false;
+                        boolean searchAuthor = false;
+                        boolean searchPublisher = false;
+                        if (request.searchConditions() != null && !request.searchConditions().isEmpty()) {
+                            searchTitle = request.searchConditions().contains("title");
+                            searchAuthor = request.searchConditions().contains("author");
+                            searchPublisher = request.searchConditions().contains("publisher");
+                        } else {
+                            // 아무것도 선택 안하면 전체 검색
+                            searchTitle = true;
+                            searchAuthor = true;
+                            searchPublisher = true;
+                        }
+
+                        // ******** 제목 ******** //
+                        // 제목 전체와 검색어가 토씨 하나 안 틀리고 똑같을 때
+                        if (searchTitle) {
+                            b.should(s -> s.term(t -> t
+                                    .field("title.keyword")
+                                    .value(keyword)
+                                    .boost(boost.getTitleExact())
+                            ));
+                        }
+                        // 제목 안에 검색어 문구가 순서대로 그대로 들어있을 때
+                        if (searchTitle) {
+                            b.should(s -> s.matchPhrase(mp -> mp
+                                    .field("title.raw")
+                                    .query(keyword)
+                                    .boost(boost.getTitlePhrase()) // 2순위 점수
+                            ));
+                        }
+
+                        // ******** 작가명 ******** //
+                        if (searchAuthor) {
+                            // 저자 이름이 하나도 안 틀리고 똑같을 때
+                            b.should(s -> s.term(t -> t
+                                    .field("author.keyword")
+                                    .value(keyword)
+                                    .boost(boost.getAuthorExact())
+                            ));
+
+
+                            // 저자 이름이 순서대로 포함될 때
+                            b.should(s -> s.matchPhrase(mp -> mp
+                                    .field("author.raw")
+                                    .query(keyword)
+                                    .boost(boost.getAuthorPhrase())
+                            ));
+
+                            // 이름의 앞 글자만 쳤을 때
+                            b.should(s -> s.match(m -> m
+                                    .field("author.authorSuggest")
+                                    .query(keyword)
+                                    .operator(Operator.And) // 여러 단어 중 하나만 맞는 저자는 제외
+                                    .boost(boost.getAuthorPrefix())
+                            ));
+
+
+                        }
+
+                        // ******** 출판사명 ******** //
+                        if (searchPublisher) {
+                            b.should(s -> s.term(t -> t
+                                    .field("publisher.keyword")
+                                    .value(keyword)
+                                    .boost(boost.getPublisherExact())
+                            ));
+
+                            // 출판사 이름에 검색어 단어가 모두 있을 때 ("한빛 미디어" → 한빛미디어)
+                            b.should(s -> s.match(m -> m
+                                    .field("publisher")
+                                    .query(keyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getPublisherMatch())
+                            ));
+                        }
+
+
+                        // 초성 검색 (autocomplete analyzer 기반)
+                        if (searchTitle) {
+                            b.should(s -> s.match(m -> m
+                                    .field("titleChosung")
+                                    .query(keyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getTitleChosung())
+                            ));
+                        }
+
+
+                        // 일반 매칭 (핵심 필드만!)
+                        if (searchTitle) {
+                            b.should(s -> s.match(m -> m
+                                    .field("title")
+                                    .query(keyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getTitleMatch())
+                            ));
+                        }
+
+                        if (searchAuthor) {
+                            b.should(s -> s.match(m -> m
+                                    .field("author")
+                                    .query(keyword)
+                                    .operator(Operator.And) // "카", "자바", "나"가 다 있어야 점수 부여
+                                    .boost(boost.getAuthorMatch()) // 점수를 낮게 설정해서 제목 매칭을 방해하지 않게 함
+                            ));
+                        }
+                        // 설명 필드
+                        // 전체 검색이거나, 특별히 설명 필드를 포함하는 조건일 때만 동작하게
+                        if (request.searchConditions() == null || request.searchConditions().isEmpty()) {
+                            b.should(s -> s.match(m -> m
+                                    .field("description")
+                                    .query(keyword)
+                                    .boost(boost.getDescriptionMatch())
+                                    .minimumShouldMatch("100%") // 단어 누락은 허용하지 않음
+                            ));
+                        }
+                        // 여러 컬럼에 나뉜 검색어 ("한강 소년이 온다" → 한강(저자) + 소년이·온다(제목))
+                        // - 각 단어가 검색 대상 필드 중 어디에든 있으면 찾는다 (DB 검색과 같은 규칙)
+                        // - 찾는 범위를 넓히는 조건이라 점수는 낮게 두고, 순위는 위의 필드별 조건이 정한다
+                        // - cross_fields는 필드들이 같은 분석기를 써야 한다 (네 필드 모두 korean_nori)
+                        List<String> crossFields = new ArrayList<>();
+                        if (searchTitle) crossFields.add("title");
+                        if (searchAuthor) crossFields.add("author");
+                        if (searchPublisher) crossFields.add("publisher");
+                        if (request.searchConditions() == null || request.searchConditions().isEmpty()) {
+                            crossFields.add("description");
+                        }
+                        if (!crossFields.isEmpty()) {
+                            b.should(s -> s.multiMatch(mm -> mm
+                                    .query(keyword)
+                                    .fields(crossFields)
+                                    .type(TextQueryType.CrossFields)
+                                    .operator(Operator.And)
+                                    .boost(boost.getCrossFields())
+                            ));
+                        }
+                        b.minimumShouldMatch("1");
                     }
-
-                    // ******** 제목 ******** //
-                    // 제목 전체와 검색어가 토씨 하나 안 틀리고 똑같을 때
-                    if (searchTitle) {
-                        b.should(s -> s.term(t -> t
-                                .field("title.keyword")
-                                .value(keyword)
-                                .boost(boost.getTitleExact())
-                        ));
-                    }
-                    // 제목 안에 검색어 문구가 순서대로 그대로 들어있을 때
-                    if (searchTitle) {
-                        b.should(s -> s.matchPhrase(mp -> mp
-                                .field("title.raw")
-                                .query(keyword)
-                                .boost(boost.getTitlePhrase()) // 2순위 점수
-                        ));
-                    }
-
-                    // ******** 작가명 ******** //
-                    if (searchAuthor) {
-                        // 저자 이름이 하나도 안 틀리고 똑같을 때
-                        b.should(s -> s.term(t -> t
-                                .field("author.keyword")
-                                .value(keyword)
-                                .boost(boost.getAuthorExact())
-                        ));
-
-
-                        // 저자 이름이 순서대로 포함될 때
-                        b.should(s -> s.matchPhrase(mp -> mp
-                                .field("author.raw")
-                                .query(keyword)
-                                .boost(boost.getAuthorPhrase())
-                        ));
-
-                        // 이름의 앞 글자만 쳤을 때
-                        b.should(s -> s.match(m -> m
-                                .field("author.authorSuggest")
-                                .query(keyword)
-                                .operator(Operator.And) // 여러 단어 중 하나만 맞는 저자는 제외
-                                .boost(boost.getAuthorPrefix())
-                        ));
-
-
-                    }
-
-                    // ******** 출판사명 ******** //
-                    if (searchPublisher) {
-                        b.should(s -> s.term(t -> t
-                                .field("publisher.keyword")
-                                .value(keyword)
-                                .boost(boost.getPublisherExact())
-                        ));
-
-                        // 출판사 이름에 검색어 단어가 모두 있을 때 ("한빛 미디어" → 한빛미디어)
-                        b.should(s -> s.match(m -> m
-                                .field("publisher")
-                                .query(keyword)
-                                .operator(Operator.And)
-                                .boost(boost.getPublisherMatch())
-                        ));
-                    }
-
-
-                    // 초성 검색 (autocomplete analyzer 기반)
-                    if (searchTitle) {
-                        b.should(s -> s.match(m -> m
-                                .field("titleChosung")
-                                .query(keyword)
-                                .operator(Operator.And)
-                                .boost(boost.getTitleChosung())
-                        ));
-                    }
-
-
-                    // 일반 매칭 (핵심 필드만!)
-                    if (searchTitle) {
-                        b.should(s -> s.match(m -> m
-                                .field("title")
-                                .query(keyword)
-                                .operator(Operator.And)
-                                .boost(boost.getTitleMatch())
-                        ));
-                    }
-
-                    if (searchAuthor) {
-                        b.should(s -> s.match(m -> m
-                                .field("author")
-                                .query(keyword)
-                                .operator(Operator.And) // "카", "자바", "나"가 다 있어야 점수 부여
-                                .boost(boost.getAuthorMatch()) // 점수를 낮게 설정해서 제목 매칭을 방해하지 않게 함
-                        ));
-                    }
-                    // 설명 필드
-                    // 전체 검색이거나, 특별히 설명 필드를 포함하는 조건일 때만 동작하게
-                    if (request.searchConditions() == null || request.searchConditions().isEmpty()) {
-                        b.should(s -> s.match(m -> m
-                                .field("description")
-                                .query(keyword)
-                                .boost(boost.getDescriptionMatch())
-                                .minimumShouldMatch("100%") // 단어 누락은 허용하지 않음
-                        ));
-                    }
-                    // 여러 컬럼에 나뉜 검색어 ("한강 소년이 온다" → 한강(저자) + 소년이·온다(제목))
-                    // - 각 단어가 검색 대상 필드 중 어디에든 있으면 찾는다 (DB 검색과 같은 규칙)
-                    // - 찾는 범위를 넓히는 조건이라 점수는 낮게 두고, 순위는 위의 필드별 조건이 정한다
-                    // - cross_fields는 필드들이 같은 분석기를 써야 한다 (네 필드 모두 korean_nori)
-                    List<String> crossFields = new ArrayList<>();
-                    if (searchTitle) crossFields.add("title");
-                    if (searchAuthor) crossFields.add("author");
-                    if (searchPublisher) crossFields.add("publisher");
-                    if (request.searchConditions() == null || request.searchConditions().isEmpty()) {
-                        crossFields.add("description");
-                    }
-                    if (!crossFields.isEmpty()) {
-                        b.should(s -> s.multiMatch(mm -> mm
-                                .query(keyword)
-                                .fields(crossFields)
-                                .type(TextQueryType.CrossFields)
-                                .operator(Operator.And)
-                                .boost(boost.getCrossFields())
-                        ));
-                    }
-                    b.minimumShouldMatch("1");
 
                    // 가격 필터
                     if (request.priceRange() != null && !request.priceRange().isEmpty()) {
@@ -373,7 +383,8 @@ public class BookSearchEsImpl implements BookSearchService {
         }
 
         // 검색 결과가 3건 미만일 때 실패어 기록하기
-        if (searchHits.getTotalHits() < 3) {
+        // - ISBN 검색은 결과가 원래 1권이므로 검색어 품질과 관계없어 기록하지 않는다
+        if (isbn == null && searchHits.getTotalHits() < 3) {
             searchLogger.warn(
                     "event=SEARCH_FAILURE keyword={} totalHits={} duration={}ms source=ES",
                     keyword, searchHits.getTotalHits(), duration

@@ -2,6 +2,7 @@ package com.boogle.boogle.book.infra;
 
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.Book;
+import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.ProductType;
 import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.core.types.dsl.StringPath;
@@ -16,6 +17,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import com.querydsl.core.types.OrderSpecifier;
 
@@ -69,9 +71,13 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // - 검색어를 띄어쓰기로 나눠, 각 단어가 검색 대상 컬럼 중 어디에든 있으면 일치한다
     //   예) "한강 소년이 온다" → 한강(저자) + 소년이·온다(제목)
     // - lower(컬럼) like 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
+    // - 검색어가 ISBN이면 ISBN으로만 찾는다 (standard_id 유니크 인덱스 사용)
     private BooleanExpression keywordCondition(String keyword, List<String> conditions) {
 
         if (!StringUtils.hasText(keyword)) return null;
+        Optional<String> isbn = IsbnKeyword.parse(keyword);
+        if (isbn.isPresent()) return book.standardId.eq(isbn.get());
+
         List<StringPath> fields = searchFields(conditions);
 
         BooleanExpression result = null;

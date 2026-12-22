@@ -21,6 +21,8 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -61,6 +63,28 @@ class BookSearchDbImplTest {
         assertThat(response.totalCount()).isEqualTo(40);
         assertThat(response.page().getContent()).hasSize(15);
         assertThat(response.page().getTotalPages()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("ISBN으로 찾은 책이 없어도 실패어로 기록하지 않는다")
+    void search_by_unknown_isbn_is_not_low_quality() {
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
+
+        bookSearchDb.search(request("9780000000002", 0, 15));
+
+        verify(lowQualityKeywordDailyService, never()).recordLowQualityKeyword(any(), any());
+    }
+
+    @Test
+    @DisplayName("ISBN이 아닌 검색어로 찾은 책이 없으면 실패어로 기록한다")
+    void search_without_result_is_low_quality() {
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
+
+        bookSearchDb.search(request("asdf", 0, 15));
+
+        verify(lowQualityKeywordDailyService).recordLowQualityKeyword("asdf", null);
     }
 
     private BookSearchRequest request(String keyword, int page, int size) {
