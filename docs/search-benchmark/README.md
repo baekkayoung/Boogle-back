@@ -113,6 +113,7 @@
 - 품질 검색어는 6개뿐이고, 기준을 제목으로 잡아 제목 점수가 높은 쪽에 유리합니다. 사용자 평가는 아닙니다.
 - 초성 검색은 띄어쓰기에 따라 결과가 달라집니다. 제목에 해리포터가 있는 45권 중 붙여 쓴 9권만 "ㅎㄹㅍㅌ"로 찾고, 띄어 쓴 36권은 "ㅎㄹ ㅍㅌ"로만 찾습니다.
 - 동의어는 `synonyms.txt`에 등록한 java, react, python 표기만 됩니다.
+- 같은 검색어에 두 방식의 결과가 다른 경우는 [es-db-differences.md](es-db-differences.md)에 모아 둡니다.
 
 ## 다시 측정하는 방법
 Windows Git Bash 기준입니다. 설정은 [scripts/env.sh](scripts/env.sh)에 있습니다.
