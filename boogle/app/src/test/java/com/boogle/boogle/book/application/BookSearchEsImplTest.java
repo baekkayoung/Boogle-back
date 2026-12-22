@@ -4,6 +4,7 @@ import com.boogle.boogle.book.api.dto.BookSearchListResponse;
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.document.BookDocument;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import co.elastic.clients.elasticsearch._types.SuggestMode;
 import co.elastic.clients.elasticsearch._types.query_dsl.MultiMatchQuery;
 import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
 import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType;
@@ -317,6 +318,20 @@ class BookSearchEsImplTest {
         var joined = ((NativeQuery) captor.getAllValues().get(1)).getQuery().bool().must().get(0);
         assertThat(joined.isMatchPhrasePrefix()).isTrue();
         assertThat(joined.matchPhrasePrefix().field()).isEqualTo("titleChosung");
+    }
+
+    @Test
+    @DisplayName("오타 교정은 색인에 없는 단어에만 제안받는다 (맞게 쓴 단어는 바꾸지 않음)")
+    void spell_check_suggests_only_missing_terms() {
+        stubSearch(searchHits(3, 1.0F));
+
+        bookSearchService.search(request("여행", "accuracy", 0));
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(elasticsearchOperations).search(captor.capture(), eq(BookDocument.class));
+        var term = ((NativeQuery) captor.getValue()).getSuggester().suggesters().get("spell-check").term();
+        assertThat(term.field()).isEqualTo("title.spell");
+        assertThat(term.suggestMode()).isEqualTo(SuggestMode.Missing);
     }
 
     private co.elastic.clients.elasticsearch._types.query_dsl.Query capturedQuery() {
