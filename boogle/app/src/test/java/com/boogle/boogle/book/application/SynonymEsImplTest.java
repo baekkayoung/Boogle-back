@@ -29,7 +29,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-class SynonymServiceTest {
+class SynonymEsImplTest {
 
     @Mock
     private ElasticsearchClient client;
@@ -46,7 +46,7 @@ class SynonymServiceTest {
     void setUp() {
         lenient().when(client.synonyms()).thenReturn(synonyms);
         lenient().when(client.indices()).thenReturn(indices);
-        synonymService = new SynonymService(client);
+        synonymService = new SynonymEsImpl(client);
     }
 
     @Test
@@ -62,7 +62,7 @@ class SynonymServiceTest {
         PutSynonymRequest request = captor.getValue().apply(new PutSynonymRequest.Builder()).build();
 
         assertThat(created).isTrue();
-        assertThat(request.id()).isEqualTo(SynonymService.SET_ID);
+        assertThat(request.id()).isEqualTo(SynonymEsImpl.SET_ID);
         assertThat(request.synonymsSet()).extracting(SynonymRule::id).containsExactly("java", "react", "python");
         assertThat(request.synonymsSet().get(1).synonyms()).isEqualTo("react, 리액트, 리악트, 리엑트");
     }

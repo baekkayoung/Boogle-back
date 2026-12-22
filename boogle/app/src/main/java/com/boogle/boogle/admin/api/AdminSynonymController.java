@@ -4,7 +4,6 @@ import com.boogle.boogle.admin.api.dto.SynonymRuleRequest;
 import com.boogle.boogle.admin.api.dto.SynonymRuleResponse;
 import com.boogle.boogle.book.application.SynonymService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -12,15 +11,15 @@ import java.io.IOException;
 import java.util.List;
 
 // 검색 동의어 관리 (관리자 전용, SecurityConfig에서 ADMIN 권한 필요)
+// ES 모드는 ES 동의어 세트, DB 모드는 search_synonym 테이블에 저장한다 (API는 같음)
 @RestController
 @RequestMapping("/api/admin/search/synonyms")
 @RequiredArgsConstructor
-@ConditionalOnProperty(name = "search.es.enabled", havingValue = "true")
 public class AdminSynonymController {
 
     private final SynonymService synonymService;
 
-    // 동의어 규칙 전체 조회 (ES 안에만 있으므로 백업·확인용)
+    // 동의어 규칙 전체 조회 (백업·확인용)
     @GetMapping
     public ResponseEntity<List<SynonymRuleResponse>> findAll() throws IOException {
         return ResponseEntity.ok(synonymService.findAll());
