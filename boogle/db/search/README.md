@@ -10,6 +10,7 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 | `02-search-synonym.sql` | 검색 동의어 규칙 테이블 `search_synonym` |
 | `03-title-chosung.sql` | 제목 초성 함수 `search_chosung`, 제목 초성 2글자 인덱스 |
 | `04-suggest-words.sql` | 자동완성용 단어 함수 `search_words`, 제목·저자 단어 2글자 인덱스 |
+| `05-typo-words.sql` | 오타 교정용 자모 함수 `search_jamo`, 제목 단어 목록 `search_title_word`(구체화 뷰)와 인덱스 |
 
 ## 왜 pg_bigm인가
 양방향 LIKE(`'%자바%'`)는 일반 인덱스(B-Tree)를 쓰지 못해 테이블 전체를 읽습니다.
@@ -52,6 +53,16 @@ Elasticsearch를 끄고(`search.es.enabled=false`) DB로 검색할 때 필요한
 - 저자: 이어진 단어의 앞부분 `search_words(author) like '% 히가시노 게%'`
 - 초성으로만 된 검색어("ㅎㄹ ㅍㅌ")는 제목 초성으로 찾습니다(`search_chosung`, 띄어 써도 됨)
 - 순서: 제목이 검색어와 같음 → 제목이 검색어로 시작 → 제목에서 찾음 → 저자에서 찾음 → 짧은 제목. 30권을 가져와 Elasticsearch와 같은 정리(`SuggestionRanker`)로 10개를 보여 줍니다.
+
+## 오타 교정 (search_title_word)
+검색 결과가 3건 미만이면 검색 응답의 `correctedKeyword`와 저품질 검색어 기록에 교정어를 넣습니다.
+
+- `search_title_word`는 제목 단어(2글자 이상)와 그 자모, 그 단어가 제목에 있는 책 수를 담은 구체화 뷰입니다.
+- 검색어 단어가 목록에 있으면 그대로 둡니다(맞게 쓴 단어는 바꾸지 않음).
+- 없는 단어는 자모로 풀어(여헹 → ㅇㅕㅎㅔㅇ) `jamo =% '자모'`(pg_bigm 유사도)로 후보 20개를 찾고, 앱(`TypoCorrector`)이 자모 차이가 가장 작은 단어를 고릅니다. 같으면 책이 많은 단어를 고르고, 차이가 한도(자모 4개 이하 1, 더 길면 2)를 넘으면 바꾸지 않습니다.
+- **책이 바뀌면 목록을 새로 고쳐야 합니다**: `REFRESH MATERIALIZED VIEW CONCURRENTLY search_title_word`. DB 검색 모드 앱은 시작할 때 백그라운드에서 한 번 새로 고칩니다. 알라딘 API 종료로 배치가 새 책을 받지 않아 지금은 이것으로 충분하고, 책이 계속 늘어나게 되면 정기 새로 고침을 추가해야 합니다.
+- 만드는 시간(측정): 1만 4천 권 4초, 6만 5천 권 5.6초(새로 고침 8.3초), 33만 권 28.8초(새로 고침 24.3초)
+- `search_jamo` 내용을 바꾸면 `JamoUtil.decompose`도 같이 바꾸고 목록을 다시 만들어야 합니다.
 
 ## 로컬 (docker compose)
 공식 `postgres:16` 이미지에는 pg_bigm이 없어 `Dockerfile-pg`로 빌드합니다.
