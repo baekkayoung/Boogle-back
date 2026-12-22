@@ -3,7 +3,11 @@ package com.boogle.boogle.book.infra;
 import com.boogle.boogle.TestcontainersConfiguration;
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.api.dto.SuggestionResponse;
+import com.boogle.boogle.book.api.dto.BookSearchListResponse;
 import com.boogle.boogle.book.application.BookSearchService;
+import com.boogle.boogle.search.domain.JamoUtil;
+import com.boogle.boogle.search.infra.LowQualityKeywordDailyRepository;
+import com.boogle.boogle.search.infra.SearchTitleWordRepository;
 import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.Category;
 import com.boogle.boogle.book.application.SynonymDbImpl;
@@ -61,6 +65,12 @@ class DbSearchIntegrationTest {
     @Autowired
     private BookSearchService bookSearchService;
 
+    @Autowired
+    private SearchTitleWordRepository titleWords;
+
+    @Autowired
+    private LowQualityKeywordDailyRepository lowQualityKeywords;
+
     @BeforeEach
     void setUp() {
         Category category = categoryRepository.save(
@@ -90,6 +100,7 @@ class DbSearchIntegrationTest {
     void tearDown() {
         bookRepository.deleteAll();
         categoryRepository.deleteAll();
+        lowQualityKeywords.deleteAll();
         for (String ruleId : List.of("jeju", "dou", "hp")) {
             if (synonymDb.findAll().stream().anyMatch(rule -> rule.id().equals(ruleId))) synonymDb.delete(ruleId);
         }
@@ -379,6 +390,87 @@ class DbSearchIntegrationTest {
         SqlCapture.clear();
         bookSearchService.getSuggestions("ㅎㄹ");
         assertThat(explainWithoutSeqScan(SqlCapture.find("select"), "% ㅎㄹ%")).contains("idx_books_title_chosung_bigm");
+    }
+
+    @Test
+    @DisplayName("오타 교정: 결과가 적으면 제목 단어 목록에서 자모가 비슷한 단어로 교정어를 만들고 실패어 기록에도 남긴다")
+    void typo_correction_with_title_words() {
+        titleWords.refresh();
+
+        BookSearchListResponse response = searchResponse("어린 왕쟈");
+
+        assertThat(response.totalCount()).isZero();
+        assertThat(response.correctedKeyword()).isEqualTo("어린 왕자");
+        assertThat(searchResponse("마범사의 돌").correctedKeyword()).isEqualTo("마법사의 돌");
+        assertThat(lowQualityKeywords.findAll())
+                .anySatisfy(row -> {
+                    assertThat(row.getSearchKeyword()).isEqualTo("어린 왕쟈");
+                    assertThat(row.getSuggestedKeyword()).isEqualTo("어린 왕자");
+                });
+    }
+
+    @Test
+    @DisplayName("오타 교정: 맞게 쓴 검색어는 결과가 적어도 교정어가 없다")
+    void typo_correction_keeps_known_words() {
+        titleWords.refresh();
+
+        BookSearchListResponse response = searchResponse("어린 왕자");
+
+        // 제목(어린 왕자) + 설명(사막의 비행사) 2권
+        assertThat(response.totalCount()).isEqualTo(2);
+        assertThat(response.correctedKeyword()).isNull();
+    }
+
+    @Test
+    @DisplayName("오타 교정: 결과가 3건 이상이면 교정어를 만들지 않는다")
+    void typo_correction_only_when_few_results() {
+        Category category = categoryRepository.findAll().get(0);
+        bookRepository.save(book(category, "마음 수업", "정작가", "마음사", "하루 한 장"));
+        titleWords.refresh();
+        // "모음"은 설명에만 있다(2권). 제목 단어 "마음"과 자모 하나 차이
+        assertThat(searchResponse("모음").correctedKeyword()).isEqualTo("마음");
+
+        bookRepository.save(book(category, "명언집", "한작가", "명언사", "짧은 명언 모음"));
+
+        BookSearchListResponse response = searchResponse("모음");
+        assertThat(response.totalCount()).isEqualTo(3);
+        assertThat(response.correctedKeyword()).isNull();
+    }
+
+    @Test
+    @DisplayName("오타 교정: 단어 목록은 새로 고쳐야 새 책의 제목 단어가 들어간다")
+    void typo_correction_uses_refreshed_words() {
+        titleWords.refresh();
+        assertThat(titleWords.contains("마법사의")).isTrue();
+        assertThat(titleWords.contains("데미안")).isFalse();
+
+        bookRepository.save(book(categoryRepository.findAll().get(0), "데미안", "헤르만 헤세", "민음사", "성장 소설"));
+        assertThat(titleWords.contains("데미안")).isFalse();
+
+        titleWords.refresh();
+        assertThat(titleWords.contains("데미안")).isTrue();
+    }
+
+    @Test
+    @DisplayName("오타 교정: SQL search_jamo와 자바 JamoUtil의 자모 풀기 결과가 같다")
+    void search_jamo_matches_java() {
+        for (String text : List.of("여행", "닭", "Java2", "해리포터", "ㅎㄹ", "쀍", "100%")) {
+            assertThat(jdbcTemplate.queryForObject("select search_jamo(?)", String.class, text))
+                    .as(text).isEqualTo(JamoUtil.decompose(text));
+        }
+    }
+
+    @Test
+    @DisplayName("오타 교정 후보 찾기는 자모 2글자 인덱스를 쓸 수 있는 쿼리 모양이다")
+    void typo_candidates_use_bigm_index() {
+        String plan = explainWithoutSeqScan(SearchTitleWordRepository.SIMILAR_SQL, JamoUtil.decompose("왕쟈"));
+
+        assertThat(plan).contains("idx_search_title_word_jamo_bigm");
+    }
+
+    private BookSearchListResponse searchResponse(String keyword) {
+        return bookSearchService.search(new BookSearchRequest(
+                keyword, null, null, null, null, null, null, 0, 15, null));
     }
 
     private List<String> suggestTitles(String keyword) {

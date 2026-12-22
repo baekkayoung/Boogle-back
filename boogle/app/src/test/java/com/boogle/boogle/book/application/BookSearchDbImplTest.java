@@ -6,7 +6,10 @@ import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.Category;
 import com.boogle.boogle.book.infra.BookRepository;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import com.boogle.boogle.search.domain.JamoUtil;
 import com.boogle.boogle.search.domain.SynonymDictionary;
+import com.boogle.boogle.search.domain.TypoCorrector;
+import com.boogle.boogle.search.infra.SearchTitleWordRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,9 +25,12 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -38,6 +44,9 @@ class BookSearchDbImplTest {
 
     @Mock
     private SynonymDbImpl synonymDb;
+
+    @Mock
+    private SearchTitleWordRepository titleWords;
 
     @InjectMocks
     private BookSearchDbImpl bookSearchDb;
@@ -90,6 +99,49 @@ class BookSearchDbImplTest {
         bookSearchDb.search(request("asdf", 0, 15));
 
         verify(lowQualityKeywordDailyService).recordLowQualityKeyword("asdf", null);
+    }
+
+    @Test
+    @DisplayName("결과가 3건 미만이면 오타 교정어를 만들어 응답과 실패어 기록에 넣는다")
+    void search_with_few_results_returns_corrected_keyword() {
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
+        when(titleWords.contains("데미얀")).thenReturn(false);
+        when(titleWords.similar(eq(JamoUtil.decompose("데미얀")), anyInt()))
+                .thenReturn(List.of(new TypoCorrector.Candidate("데미안", JamoUtil.decompose("데미안"), 8)));
+
+        BookSearchListResponse response = bookSearchDb.search(request("데미얀", 0, 15));
+
+        assertThat(response.correctedKeyword()).isEqualTo("데미안");
+        verify(lowQualityKeywordDailyService).recordLowQualityKeyword("데미얀", "데미안");
+    }
+
+    @Test
+    @DisplayName("결과가 3건 이상이거나 ISBN 검색이면 오타 교정어를 만들지 않는다")
+    void search_with_enough_results_or_isbn_skips_typo_correction() {
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
+                .thenReturn(new PageImpl<>(books(3), PageRequest.of(0, 15), 3))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
+
+        assertThat(bookSearchDb.search(request("쟈바", 0, 15)).correctedKeyword()).isNull();
+        assertThat(bookSearchDb.search(request("9780000000002", 0, 15)).correctedKeyword()).isNull();
+
+        verifyNoInteractions(titleWords);
+    }
+
+    @Test
+    @DisplayName("단어 목록을 읽지 못해도 검색 결과는 그대로 돌려준다")
+    void search_ignores_typo_correction_failure() {
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
+        when(titleWords.contains(anyString()))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("단어 목록 없음"));
+
+        BookSearchListResponse response = bookSearchDb.search(request("데미얀", 0, 15));
+
+        assertThat(response.totalCount()).isZero();
+        assertThat(response.correctedKeyword()).isNull();
+        verify(lowQualityKeywordDailyService).recordLowQualityKeyword("데미얀", null);
     }
 
     @Test
