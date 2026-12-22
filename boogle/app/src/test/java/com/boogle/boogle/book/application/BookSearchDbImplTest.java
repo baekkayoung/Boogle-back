@@ -6,6 +6,7 @@ import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.Category;
 import com.boogle.boogle.book.infra.BookRepository;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import com.boogle.boogle.search.domain.SynonymDictionary;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,6 +22,7 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -34,6 +36,9 @@ class BookSearchDbImplTest {
     @Mock
     private LowQualityKeywordDailyService lowQualityKeywordDailyService;
 
+    @Mock
+    private SynonymDbImpl synonymDb;
+
     @InjectMocks
     private BookSearchDbImpl bookSearchDb;
 
@@ -41,7 +46,7 @@ class BookSearchDbImplTest {
     @DisplayName("검색 결과가 있으면 totalCount에 전체 건수를, originalKeyword에 검색어를 담는다")
     void search_returns_total_count_and_keyword() {
         List<Book> books = books(9);
-        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
                 .thenReturn(new PageImpl<>(books, PageRequest.of(0, 15), 9));
 
         BookSearchListResponse response = bookSearchDb.search(request(" 자바 ", 0, 15));
@@ -55,7 +60,7 @@ class BookSearchDbImplTest {
     @DisplayName("한 페이지만 가져와도 totalCount는 그 페이지 건수가 아니라 전체 건수다")
     void search_returns_total_count_of_all_pages() {
         List<Book> firstPage = books(15);
-        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
                 .thenReturn(new PageImpl<>(firstPage, PageRequest.of(0, 15), 40));
 
         BookSearchListResponse response = bookSearchDb.search(request("자바", 0, 15));
@@ -68,7 +73,7 @@ class BookSearchDbImplTest {
     @Test
     @DisplayName("ISBN으로 찾은 책이 없어도 실패어로 기록하지 않는다")
     void search_by_unknown_isbn_is_not_low_quality() {
-        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
 
         bookSearchDb.search(request("9780000000002", 0, 15));
@@ -79,12 +84,25 @@ class BookSearchDbImplTest {
     @Test
     @DisplayName("ISBN이 아닌 검색어로 찾은 책이 없으면 실패어로 기록한다")
     void search_without_result_is_low_quality() {
-        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class)))
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 15), 0));
 
         bookSearchDb.search(request("asdf", 0, 15));
 
         verify(lowQualityKeywordDailyService).recordLowQualityKeyword("asdf", null);
+    }
+
+    @Test
+    @DisplayName("검색할 때마다 동의어 규칙을 읽어 검색 조건에 넘긴다")
+    void search_passes_current_synonyms() {
+        SynonymDictionary synonyms = SynonymDictionary.of(List.of("java, 자바"));
+        when(synonymDb.dictionary()).thenReturn(synonyms);
+        when(bookRepository.searchBooks(any(BookSearchRequest.class), any(Pageable.class), any()))
+                .thenReturn(new PageImpl<>(books(3), PageRequest.of(0, 15), 3));
+
+        bookSearchDb.search(request("java", 0, 15));
+
+        verify(bookRepository).searchBooks(any(BookSearchRequest.class), any(Pageable.class), eq(synonyms));
     }
 
     private BookSearchRequest request(String keyword, int page, int size) {
