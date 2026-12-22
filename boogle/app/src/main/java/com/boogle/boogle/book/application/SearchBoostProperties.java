@@ -19,6 +19,8 @@ public class SearchBoostProperties {
     private float titlePhrase;       // 제목에 검색어 문구가 순서대로 들어 있을 때
     private float titleMatch;        // 제목 형태소에 검색어 단어가 모두 있을 때
     private float titleChosung;      // 제목 초성 앞부분이 일치할 때
+    private float subtitleMatch;     // 부제에 검색어 단어가 모두 있을 때
+    private float titleAuthorMatch;  // 검색어 단어가 본제목과 저자에 나뉘어 모두 있을 때 ("한강 소년이 온다")
 
     private float authorExact;       // 저자 이름이 똑같을 때
     private float authorPhrase;      // 저자 이름이 순서대로 포함될 때

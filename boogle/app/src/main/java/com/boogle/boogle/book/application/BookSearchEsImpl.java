@@ -127,18 +127,20 @@ public class BookSearchEsImpl implements BookSearchService {
                         }
 
                         // ******** 제목 ******** //
-                        // 제목 전체와 검색어가 토씨 하나 안 틀리고 똑같을 때
+                        // 제목 점수는 본제목(mainTitle)에 준다. 상품명은 "본제목 - 부제" 모양이라,
+                        // 부제에 다른 책 이름이 들어간 책("Human Acts - 한강『소년이 온다』영문판")이 원래 책보다 앞서지 않게 한다
+                        // 본제목 전체와 검색어가 토씨 하나 안 틀리고 똑같을 때
                         if (searchTitle) {
                             b.should(s -> s.term(t -> t
-                                    .field("title.keyword")
+                                    .field("mainTitle.keyword")
                                     .value(keyword)
                                     .boost(boost.getTitleExact())
                             ));
                         }
-                        // 제목 안에 검색어 문구가 순서대로 그대로 들어있을 때
+                        // 본제목 안에 검색어 문구가 순서대로 그대로 들어있을 때
                         if (searchTitle) {
                             b.should(s -> s.matchPhrase(mp -> mp
-                                    .field("title.raw")
+                                    .field("mainTitle.raw")
                                     .query(keyword)
                                     .boost(boost.getTitlePhrase()) // 2순위 점수
                             ));
@@ -204,10 +206,17 @@ public class BookSearchEsImpl implements BookSearchService {
                         // 일반 매칭 (핵심 필드만!)
                         if (searchTitle) {
                             b.should(s -> s.match(m -> m
-                                    .field("title")
+                                    .field("mainTitle")
                                     .query(keyword)
                                     .operator(Operator.And)
                                     .boost(boost.getTitleMatch())
+                            ));
+                            // 부제에만 검색어가 있는 책 ("시나공 정보처리기사 - … C와 자바") 은 낮은 점수로 남긴다
+                            b.should(s -> s.match(m -> m
+                                    .field("subtitle")
+                                    .query(keyword)
+                                    .operator(Operator.And)
+                                    .boost(boost.getSubtitleMatch())
                             ));
                         }
 
@@ -247,6 +256,16 @@ public class BookSearchEsImpl implements BookSearchService {
                                     .type(TextQueryType.CrossFields)
                                     .operator(Operator.And)
                                     .boost(boost.getCrossFields())
+                            ));
+                        }
+                        // 저자 + 본제목으로 찾을 때 ("한강 소년이 온다", "오웰 1984") 그 책을 부제에 이름만 나온 책보다 앞에 둔다
+                        if (searchTitle && searchAuthor) {
+                            b.should(s -> s.multiMatch(mm -> mm
+                                    .query(keyword)
+                                    .fields(List.of("mainTitle", "author"))
+                                    .type(TextQueryType.CrossFields)
+                                    .operator(Operator.And)
+                                    .boost(boost.getTitleAuthorMatch())
                             ));
                         }
                         b.minimumShouldMatch("1");

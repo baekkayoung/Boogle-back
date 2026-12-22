@@ -21,6 +21,8 @@ public class BookDocument { // ES에 저장될 구조
     // 필드 설정들 json 파일에 작성함
     private String title;
     private String titleChosung; // 초성 검색용 필드
+    private String mainTitle; // 본제목 (상품명에서 부제를 뺀 것, 제목 점수용)
+    private String subtitle; // 부제 (없으면 null)
     private String author;
     private String publisher;
     private String description;

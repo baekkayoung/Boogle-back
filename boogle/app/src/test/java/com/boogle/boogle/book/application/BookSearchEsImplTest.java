@@ -119,7 +119,7 @@ class BookSearchEsImplTest {
         List<co.elastic.clients.elasticsearch._types.query_dsl.Query> should = capturedQuery().bool().should();
         assertThat(should).anySatisfy(q -> {
             assertThat(q.isTerm()).isTrue();
-            assertThat(q.term().field()).isEqualTo("title.keyword");
+            assertThat(q.term().field()).isEqualTo("mainTitle.keyword");
             assertThat(q.term().boost()).isEqualTo(7.0F);
         });
         assertThat(should).anySatisfy(q -> {
@@ -168,6 +168,63 @@ class BookSearchEsImplTest {
             assertThat(q.match().operator()).isEqualTo(Operator.And);
             assertThat(q.match().boost()).isEqualTo(9.0F);
         });
+    }
+
+    @Test
+    @DisplayName("제목 점수는 본제목에 주고, 부제에만 있는 단어는 낮은 점수로 찾는다")
+    void search_query_scores_main_title_and_subtitle() {
+        boost.setTitlePhrase(6.0F);
+        boost.setTitleMatch(3.0F);
+        boost.setSubtitleMatch(0.3F);
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("소년이 온다", List.of("title")));
+
+        List<co.elastic.clients.elasticsearch._types.query_dsl.Query> should = capturedQuery().bool().should();
+        assertThat(should).anySatisfy(q -> {
+            assertThat(q.isMatchPhrase()).isTrue();
+            assertThat(q.matchPhrase().field()).isEqualTo("mainTitle.raw");
+            assertThat(q.matchPhrase().boost()).isEqualTo(6.0F);
+        });
+        assertThat(should).anySatisfy(q -> {
+            assertThat(q.isMatch()).isTrue();
+            assertThat(q.match().field()).isEqualTo("mainTitle");
+            assertThat(q.match().boost()).isEqualTo(3.0F);
+        });
+        assertThat(should).anySatisfy(q -> {
+            assertThat(q.isMatch()).isTrue();
+            assertThat(q.match().field()).isEqualTo("subtitle");
+            assertThat(q.match().operator()).isEqualTo(Operator.And);
+            assertThat(q.match().boost()).isEqualTo(0.3F);
+        });
+    }
+
+    @Test
+    @DisplayName("저자와 제목을 같이 찾으면 단어가 본제목과 저자에 나뉘어 있는 책에 점수를 더 준다")
+    void search_query_scores_main_title_with_author() {
+        boost.setTitleAuthorMatch(5.0F);
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("한강 소년이 온다", "accuracy", 0));
+
+        assertThat(capturedQuery().bool().should()).anySatisfy(q -> {
+            assertThat(q.isMultiMatch()).isTrue();
+            assertThat(q.multiMatch().fields()).containsExactly("mainTitle", "author");
+            assertThat(q.multiMatch().type()).isEqualTo(TextQueryType.CrossFields);
+            assertThat(q.multiMatch().operator()).isEqualTo(Operator.And);
+            assertThat(q.multiMatch().boost()).isEqualTo(5.0F);
+        });
+    }
+
+    @Test
+    @DisplayName("제목만 고르면 본제목+저자 조건은 들어가지 않는다")
+    void search_query_skips_main_title_with_author_when_author_not_selected() {
+        stubSearch(searchHits(1, 1.0F, hit("소년이 온다", 1.0F)));
+
+        bookSearchService.search(request("소년이 온다", List.of("title")));
+
+        assertThat(capturedQuery().bool().should())
+                .noneSatisfy(q -> assertThat(q.isMultiMatch() && q.multiMatch().fields().contains("mainTitle")).isTrue());
     }
 
     @Test
