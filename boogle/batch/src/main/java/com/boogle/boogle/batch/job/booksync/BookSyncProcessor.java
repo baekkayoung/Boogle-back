@@ -2,6 +2,7 @@ package com.boogle.boogle.batch.job.booksync;
 
 import com.boogle.boogle.batch.util.ChosungUtil;
 import com.boogle.boogle.book.domain.Book;
+import com.boogle.boogle.book.domain.BookTitle;
 
 import com.boogle.boogle.book.domain.document.BookDocument;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
@@ -18,9 +19,14 @@ public class BookSyncProcessor implements ItemProcessor<Book, BookDocument> {
             return null;
         }
 
+        // 알라딘 상품명은 "본제목 - 부제" 모양이라, 제목 점수는 본제목에 주기 위해 나눠 둔다
+        BookTitle bookTitle = BookTitle.split(book.getTitle());
+
         return BookDocument.builder()
                 .id(book.getId().toString())
                 .title(book.getTitle())
+                .mainTitle(bookTitle.main())
+                .subtitle(bookTitle.subtitle())
                 .titleChosung(ChosungUtil.extractChosung(book.getTitle()))
                 .author(book.getAuthor())
                 .publisher(book.getPublisher())
