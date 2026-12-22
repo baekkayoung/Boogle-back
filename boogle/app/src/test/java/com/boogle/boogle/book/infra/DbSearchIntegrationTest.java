@@ -4,6 +4,8 @@ import com.boogle.boogle.TestcontainersConfiguration;
 import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.Category;
+import com.boogle.boogle.book.application.SynonymDbImpl;
+import com.boogle.boogle.search.domain.SynonymDictionary;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +51,9 @@ class DbSearchIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private SynonymDbImpl synonymDb;
+
     @BeforeEach
     void setUp() {
         Category category = categoryRepository.save(
@@ -78,6 +83,9 @@ class DbSearchIntegrationTest {
     void tearDown() {
         bookRepository.deleteAll();
         categoryRepository.deleteAll();
+        for (String ruleId : List.of("jeju", "dou", "hp")) {
+            if (synonymDb.findAll().stream().anyMatch(rule -> rule.id().equals(ruleId))) synonymDb.delete(ruleId);
+        }
     }
 
     @Test
@@ -206,14 +214,72 @@ class DbSearchIntegrationTest {
                 "idx_books_description_bigm");
     }
 
+    @Test
+    @DisplayName("동의어: 초기값 규칙(java, 자바, 쟈바 …)으로 쟈바·JAVA를 검색해도 자바 책을 찾는다")
+    void search_with_seed_synonyms() {
+        assertThat(search("쟈바", null)).isEmpty();
+        assertThat(searchWithSynonyms("쟈바")).extracting(Book::getTitle).containsExactly("자바의 정석");
+        assertThat(searchWithSynonyms("JAVA")).extracting(Book::getTitle).containsExactly("자바의 정석");
+    }
+
+    @Test
+    @DisplayName("동의어: 다른 단어와 함께 쓰면 각 단어 조건을 모두 만족해야 한다")
+    void search_with_synonyms_and_other_words() {
+        assertThat(searchWithSynonyms("쟈바 정석")).extracting(Book::getTitle).containsExactly("자바의 정석");
+        assertThat(searchWithSynonyms("쟈바 제주")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("동의어: 저장한 규칙이 다음 검색부터 바로 쓰인다")
+    void search_uses_saved_rule_immediately() {
+        assertThat(searchWithSynonyms("젯쥬")).isEmpty();
+
+        synonymDb.save("jeju", "젯쥬, 제주");
+
+        assertThat(searchWithSynonyms("젯쥬")).extracting(Book::getTitle).containsExactly("제주 걷기 좋은 길");
+    }
+
+    @Test
+    @DisplayName("동의어: 한쪽 규칙(a => b)은 a를 b로 바꿔 찾고 a로는 찾지 않는다 (ES와 같음)")
+    void search_with_explicit_rule_replaces_word() {
+        // "도우"는 원래 자바의 정석(도우출판)에 걸리지만, 규칙으로 "창비"로 바뀌어 소년이 온다(창비)만 찾는다
+        assertThat(search("도우", null)).extracting(Book::getTitle).containsExactly("자바의 정석");
+
+        synonymDb.save("dou", "도우 => 창비");
+
+        assertThat(searchWithSynonyms("도우")).extracting(Book::getTitle).containsExactly("소년이 온다");
+        assertThat(searchWithSynonyms("창비")).extracting(Book::getTitle).containsExactly("소년이 온다");
+    }
+
+    @Test
+    @DisplayName("동의어: 띄어쓰기가 있는 동의어도 제목의 띄어쓰기를 무시하고 찾는다")
+    void search_with_multi_word_synonym() {
+        synonymDb.save("hp", "hp => 해리포터");
+
+        assertThat(searchWithSynonyms("hp")).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+
+        synonymDb.save("hp", "hp => 해리 포터");
+
+        assertThat(searchWithSynonyms("hp")).extracting(Book::getTitle).containsExactly("해리 포터와 마법사의 돌");
+    }
+
     private List<Book> search(String keyword, List<String> conditions) {
         return search(keyword, conditions, 15);
     }
 
     private List<Book> search(String keyword, List<String> conditions, int size) {
+        return search(keyword, conditions, size, SynonymDictionary.empty());
+    }
+
+    // 앱 시작 때 synonyms.txt로 채운 규칙과 테스트에서 저장한 규칙을 DB에서 읽어 검색한다 (BookSearchDbImpl과 같은 흐름)
+    private List<Book> searchWithSynonyms(String keyword) {
+        return search(keyword, null, 15, synonymDb.dictionary());
+    }
+
+    private List<Book> search(String keyword, List<String> conditions, int size, SynonymDictionary synonyms) {
         BookSearchRequest request = new BookSearchRequest(
                 keyword, null, null, conditions, null, null, null, 0, size, null);
-        return bookRepository.searchBooks(request, PageRequest.of(0, size)).getContent();
+        return bookRepository.searchBooks(request, PageRequest.of(0, size), synonyms).getContent();
     }
 
     // 데이터가 적으면 PostgreSQL이 표 전체 읽기를 고르므로, 그것을 끈 상태에서 인덱스를 쓸 수 있는 쿼리인지 본다

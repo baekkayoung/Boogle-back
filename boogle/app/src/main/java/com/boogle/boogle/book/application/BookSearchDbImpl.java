@@ -5,6 +5,7 @@ import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.infra.BookRepository;
 import com.boogle.boogle.search.application.LowQualityKeywordDailyService;
+import com.boogle.boogle.search.domain.SynonymDictionary;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +23,8 @@ public class BookSearchDbImpl implements BookSearchService {
 
     private final BookRepository bookRepository;
 
+    private final SynonymDbImpl synonymDb;
+
     private final LowQualityKeywordDailyService lowQualityKeywordDailyService;
 
     private static final Logger searchLogger = LoggerFactory.getLogger("SEARCH_FAILURE");
@@ -31,7 +34,9 @@ public class BookSearchDbImpl implements BookSearchService {
 
         PageRequest pageRequest = PageRequest.of(request.page(), request.size());
         String keyword = request.keyword().trim();
-        Page<Book> bookPage = bookRepository.searchBooks(request, pageRequest);
+        // 동의어 규칙은 검색할 때마다 읽는다 (관리자가 바꾸면 바로 반영)
+        SynonymDictionary synonyms = synonymDb.dictionary();
+        Page<Book> bookPage = bookRepository.searchBooks(request, pageRequest, synonyms);
 
         long totalHits = bookPage.getTotalElements();
         boolean isLowQuality = (totalHits == 0) || (totalHits < 3);

@@ -4,6 +4,7 @@ import com.boogle.boogle.book.api.dto.BookSearchRequest;
 import com.boogle.boogle.book.domain.Book;
 import com.boogle.boogle.book.domain.IsbnKeyword;
 import com.boogle.boogle.book.domain.ProductType;
+import com.boogle.boogle.search.domain.SynonymDictionary;
 import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.core.types.dsl.Expressions;
 import com.querydsl.core.types.dsl.StringPath;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import com.querydsl.core.types.OrderSpecifier;
 
@@ -35,15 +37,18 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // like 이스케이프 문자. QueryDSL containsIgnoreCase와 같은 문자를 쓴다
     private static final char LIKE_ESCAPE = '!';
 
+    // search_compact가 지우는 문자 (db/search/01-book-indexes.sql: 공백, 줄바꿈 없는 공백, 전각 공백, 탭, 줄바꿈)
+    private static final Pattern COMPACT_BLANKS = Pattern.compile("[ \u00a0\u3000\t\n\r]");
+
     @Override
-    public Page<Book> searchBooks(BookSearchRequest request, Pageable pageable) {
+    public Page<Book> searchBooks(BookSearchRequest request, Pageable pageable, SynonymDictionary synonyms) {
 
         // 실제 데이터 조회 쿼리 (N+1 방지를 위해 Category fetchJoin)
         List<Book> content = queryFactory
                 .selectFrom(book)
                 .leftJoin(book.category, category).fetchJoin()
                 .where(
-                        keywordCondition(request.keyword(), request.searchConditions()),
+                        keywordCondition(request.keyword(), request.searchConditions(), synonyms),
                         priceCondition(request.priceRange()),
                         dateCondition(request.dateRange()),
                         categoryCondition(request.categoryDepth2()),
@@ -61,7 +66,7 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
                 // 카운트 쿼리에서는 데이터 패치가 불필요하므로 fetchJoin()을 쓰지 않습니다.
                 .leftJoin(book.category, category)
                 .where(
-                        keywordCondition(request.keyword(), request.searchConditions()),
+                        keywordCondition(request.keyword(), request.searchConditions(), synonyms),
                         priceCondition(request.priceRange()),
                         dateCondition(request.dateRange()),
                         categoryCondition(request.categoryDepth2()),
@@ -78,7 +83,8 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
     // - 제목·저자·출판사는 띄어쓰기를 무시하고 비교한다 ("해리포터" → "해리 포터와 마법사의 돌")
     // - 비교 식 모양은 db/search/01-book-indexes.sql의 2글자 인덱스와 맞춰야 인덱스를 쓴다
     // - 검색어가 ISBN이면 ISBN으로만 찾는다 (standard_id 유니크 인덱스 사용)
-    private BooleanExpression keywordCondition(String keyword, List<String> conditions) {
+    // - 단어에 동의어 규칙이 있으면 그 단어들 중 하나라도 있으면 일치한다 ("쟈바" → 쟈바·자바·java …)
+    private BooleanExpression keywordCondition(String keyword, List<String> conditions, SynonymDictionary synonyms) {
 
         if (!StringUtils.hasText(keyword)) return null;
         Optional<String> isbn = IsbnKeyword.parse(keyword);
@@ -89,25 +95,32 @@ public class BookRepositoryImpl implements BookRepositoryCustom { // DB전용 �
         BooleanExpression result = null;
         for (String word : keyword.trim().split("\\s+")) {
             BooleanExpression wordMatch = null;
-            for (StringPath field : fields) {
-                BooleanExpression exp = contains(field, word);
-                wordMatch = (wordMatch == null) ? exp : wordMatch.or(exp);
+            for (String term : synonyms.expand(word)) {
+                for (StringPath field : fields) {
+                    BooleanExpression exp = contains(field, term);
+                    wordMatch = (wordMatch == null) ? exp : wordMatch.or(exp);
+                }
             }
             result = (result == null) ? wordMatch : result.and(wordMatch);
         }
         return result;
     }
 
-    // 컬럼에 검색어 단어가 들어 있는지 (단어에는 공백이 없다)
-    // - 제목·저자·출판사: search_compact(컬럼) like '%단어%' (소문자로 바꾸고 공백을 지운 값과 비교)
+    // 컬럼에 검색어 단어가 들어 있는지 (동의어 규칙의 단어에는 공백이 있을 수 있다. 예: "해리 포터")
+    // - 제목·저자·출판사: search_compact(컬럼) like '%단어%' (소문자로 바꾸고 공백을 지운 값과 비교하므로 단어의 공백도 지운다)
     // - 설명: lower(description) like '%단어%' (글이 길어 공백을 지우면 엉뚱한 책이 많이 걸리므로 그대로 비교)
     private BooleanExpression contains(StringPath field, String word) {
         if (field == book.description) {
             return field.containsIgnoreCase(word);
         }
-        String pattern = "%" + escapeLike(word.toLowerCase(Locale.ROOT)) + "%";
+        String pattern = "%" + escapeLike(compact(word)) + "%";
         return Expressions.stringTemplate("function('search_compact' as String, {0})", field)
                 .like(pattern, LIKE_ESCAPE);
+    }
+
+    // search_compact SQL 함수와 같은 일: 소문자로 바꾸고 공백·특수 빈칸을 지운다
+    private static String compact(String value) {
+        return COMPACT_BLANKS.matcher(value.toLowerCase(Locale.ROOT)).replaceAll("");
     }
 
     // like 특수문자(%, _)와 이스케이프 문자를 글자 그대로 찾도록 바꾼다
