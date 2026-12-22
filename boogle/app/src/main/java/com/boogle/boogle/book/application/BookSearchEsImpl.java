@@ -551,41 +551,20 @@ public class BookSearchEsImpl implements BookSearchService {
                         return b;
                     }))
 
-                    .withPageable(PageRequest.of(0, 30))
+                    .withPageable(PageRequest.of(0, SuggestionRanker.CANDIDATE_SIZE))
                     .build();
 
             SearchHits<BookDocument> hits = elasticsearchOperations.search(query, BookDocument.class);
 
-            return hits.getSearchHits().stream()
+            List<SuggestionRanker.Candidate> candidates = hits.getSearchHits().stream()
                     .map(hit -> {
                         BookDocument doc = hit.getContent();
                         String fullTitle = doc.getTitle().replaceAll("&quot;", "\"");
-//                            .split(" - ")[0]
-                        String author = doc.getAuthor() != null ? doc.getAuthor() : "저자 미상";
-
-                        // 기본은 TITLE 타입으로 설정
-                        String type = "TITLE";
-
-                        // 만약 제목에는 키워드가 없고, 저자 이름에만 키워드가 있다면 AUTHOR로 표시
-                        if (!fullTitle.toLowerCase().contains(cleanKeyword) &&
-                                author.toLowerCase().contains(cleanKeyword)) {
-                            type = "AUTHOR";
-                        }
-
-                        return new SuggestionResponse(fullTitle, author, type);
+                        return new SuggestionRanker.Candidate(fullTitle, doc.getAuthor());
                     })
-                    .distinct() // 혹시 모를 중복 제거
-                    .sorted((s1, s2) -> {
-                        boolean s1Exact = s1.title().equalsIgnoreCase(cleanKeyword);
-                        boolean s2Exact = s2.title().equalsIgnoreCase(cleanKeyword);
+                    .toList();
 
-                        if (s1Exact && !s2Exact) return -1;
-                        if (!s1Exact && s2Exact) return 1;
-
-                        return Integer.compare(getTypePriority(s1.type()), getTypePriority(s2.type()));
-                    })
-                    .limit(10)
-                    .collect(Collectors.toList());
+            return SuggestionRanker.rank(cleanKeyword, candidates);
 
         } catch (Exception e) {
             // 키워드랑 예외 객체 (e)를 함께 넘겨 어디서 터졌는지 확인
@@ -602,10 +581,6 @@ public class BookSearchEsImpl implements BookSearchService {
     // multi_match 필드 표기 "필드^가중치" (3.0 → "3"처럼 불필요한 소수점은 뺌)
     private String withBoost(String field, float value) {
         return field + "^" + new BigDecimal(Float.toString(value)).stripTrailingZeros().toPlainString();
-    }
-
-    private int getTypePriority(String type) {
-        return "TITLE".equals(type) ? 1 : 2;
     }
 
     // 현재 요청을 보내는 사용자의 IP를 찾아내는 메서드
