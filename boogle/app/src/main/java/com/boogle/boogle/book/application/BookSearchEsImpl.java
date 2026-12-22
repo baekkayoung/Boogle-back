@@ -332,7 +332,9 @@ public class BookSearchEsImpl implements BookSearchService {
                                 .text(request.keyword().trim()) // 오타 단어
                                 .term(t -> t
                                         .field("title.spell")
-                                        .suggestMode(SuggestMode.Always)   // 항상 제안
+                                        // 색인에 없는 단어에만 제안한다 (Elasticsearch 기본값)
+                                        // Always는 맞게 쓴 단어도 비슷한 다른 단어로 바꿔 "여행" → "여자" 같은 교정어가 저품질 검색어 기록에 남았다
+                                        .suggestMode(SuggestMode.Missing)
                                         .sort(SuggestSort.Score)           // 점수 순 정렬
                                         .minWordLength(2)                  // 2글자 이상 단어 포함
                                         .prefixLength(0)                   // 접두사 제한 없음
