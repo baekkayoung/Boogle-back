@@ -138,11 +138,39 @@ class BookSearchEsImplTest {
 
         bookSearchService.search(request("한강 소년이 온다", "accuracy", 0));
 
-        assertThat(crossFieldsQuery(capturedQuery())).satisfies(mm -> {
+        var query = capturedQuery();
+        assertThat(crossFieldsQuery(query)).satisfies(mm -> {
             assertThat(mm.fields()).containsExactly("title", "author", "publisher", "description");
             assertThat(mm.operator()).isEqualTo(Operator.And);
-            assertThat(mm.boost()).isEqualTo(1.5F);
         });
+        // 가중치는 고정 점수(constant_score)에 준다
+        assertThat(query.bool().should()).anySatisfy(q -> {
+            assertThat(q.isConstantScore()).isTrue();
+            assertThat(q.constantScore().boost()).isEqualTo(1.5F);
+        });
+    }
+
+    @Test
+    @DisplayName("찾는 범위 조건은 맞으면 고정 점수만 주고, 정확도순은 점수가 같으면 최신 책 먼저 보여 준다")
+    void cross_fields_scores_constant_and_ties_sorted_by_newest() {
+        boost.setCrossFields(1.0F);
+        stubSearch(searchHits(1, 1.0F, hit("가공범", 1.0F)));
+
+        bookSearchService.search(request("히가시노 게이고", "accuracy", 0));
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(elasticsearchOperations).search(captor.capture(), eq(BookDocument.class));
+        NativeQuery query = (NativeQuery) captor.getValue();
+        var scope = query.getQuery().bool().should().stream()
+                .filter(q -> q.isConstantScore())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("고정 점수 조건이 없습니다"))
+                .constantScore();
+        assertThat(scope.boost()).isEqualTo(1.0F);
+        assertThat(scope.filter().multiMatch().type()).isEqualTo(TextQueryType.CrossFields);
+        assertThat(query.getSort()).containsExactly(
+                org.springframework.data.domain.Sort.Order.desc("_score"),
+                org.springframework.data.domain.Sort.Order.desc("publishedDate"));
     }
 
     @Test
@@ -364,8 +392,11 @@ class BookSearchEsImplTest {
         return new BookSearchRequest(keyword, null, null, searchConditions, null, null, null, 0, 15, "accuracy");
     }
 
+    // 찾는 범위를 넓히는 cross_fields 조건 (고정 점수 constant_score 안에 있다)
     private MultiMatchQuery crossFieldsQuery(co.elastic.clients.elasticsearch._types.query_dsl.Query query) {
         return query.bool().should().stream()
+                .filter(q -> q.isConstantScore())
+                .map(q -> q.constantScore().filter())
                 .filter(q -> q.isMultiMatch() && q.multiMatch().type() == TextQueryType.CrossFields)
                 .map(q -> q.multiMatch())
                 .findFirst()
