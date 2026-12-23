@@ -93,8 +93,9 @@ public class BookSearchEsImpl implements BookSearchService {
                 break;
             case "accuracy":
             default:
-                // 정확도순 (ES 기본 스코어 정렬)
-                sort = org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "_score");
+                // 정확도순 (ES 기본 스코어 정렬). 점수가 같으면 최신 책 먼저
+                sort = org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "_score")
+                        .and(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "publishedDate"));
                 break;
         }
 
@@ -241,7 +242,8 @@ public class BookSearchEsImpl implements BookSearchService {
                         }
                         // 여러 컬럼에 나뉜 검색어 ("한강 소년이 온다" → 한강(저자) + 소년이·온다(제목))
                         // - 각 단어가 검색 대상 필드 중 어디에든 있으면 찾는다 (DB 검색과 같은 규칙)
-                        // - 찾는 범위를 넓히는 조건이라 점수는 낮게 두고, 순위는 위의 필드별 조건이 정한다
+                        // - 찾는 범위를 넓히는 조건이라 맞으면 고정 점수만 준다. 순위는 위의 필드별 조건이 정한다
+                        //   (점수를 그대로 쓰면 설명에 저자 이름이 몇 번 나오는지 같은 의미 없는 차이로 "히가시노 게이고" 책 순서가 정해졌다)
                         // - cross_fields는 필드들이 같은 분석기를 써야 한다 (네 필드 모두 korean_nori)
                         List<String> crossFields = new ArrayList<>();
                         if (searchTitle) crossFields.add("title");
@@ -251,11 +253,12 @@ public class BookSearchEsImpl implements BookSearchService {
                             crossFields.add("description");
                         }
                         if (!crossFields.isEmpty()) {
-                            b.should(s -> s.multiMatch(mm -> mm
-                                    .query(keyword)
-                                    .fields(crossFields)
-                                    .type(TextQueryType.CrossFields)
-                                    .operator(Operator.And)
+                            b.should(s -> s.constantScore(cs -> cs
+                                    .filter(f -> f.multiMatch(mm -> mm
+                                            .query(keyword)
+                                            .fields(crossFields)
+                                            .type(TextQueryType.CrossFields)
+                                            .operator(Operator.And)))
                                     .boost(boost.getCrossFields())
                             ));
                         }
